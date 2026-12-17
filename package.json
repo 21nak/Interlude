@@ -1,6 +1,7 @@
 {
   "name": "interlude-macos",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "test": "node --check src/web/app.js && bash scripts/test-updates.sh && node tests/check.cjs",
     "build": "bash scripts/build.sh",

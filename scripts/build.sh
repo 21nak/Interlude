@@ -11,7 +11,7 @@ binary="$bundle/Contents/MacOS/Interlude"
 mkdir -p "$bundle/Contents/MacOS" "$resources"
 plutil -lint src/macos/Info.plist
 cp src/macos/Info.plist "$bundle/Contents/"
-cp src/web/app.js src/web/index.html "$resources/"
+cp LICENSE src/web/app.js src/web/index.html "$resources/"
 node scripts/chime.cjs "$resources/Chime.wav"
 minimum=$(plutil -extract LSMinimumSystemVersion raw src/macos/Info.plist)
 for arch in arm64 x86_64; do

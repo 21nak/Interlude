@@ -22,5 +22,6 @@
 
 后续更新
 默认每天检查一次，有新版时在面板和右键菜单中提示，不会自动下载或安装。右键点菜单栏图标可以手动检查或关闭自动检查。也可以在「? → 软件更新」查看状态。
-更新源是私有仓库，检查需要本机已登录 GitHub CLI 且有仓库访问权限。没有权限时仍可正常使用间奏，请向分享人索取新版和校验文件。
-发布页：https://github.com/IdleGoethe/Interlude/releases 。更新前右键点菜单栏图标并退出间奏，备份当前应用后再安装新版。
+应用内检查需要本机已登录的 GitHub CLI。手动下载无需登录，请从下方发布页的 Assets 下载同一版本的 DMG 和 SHA256SUMS。
+https://github.com/IdleGoethe/Interlude/releases/latest
+更新前右键点菜单栏图标并退出间奏，备份当前应用后再安装新版。

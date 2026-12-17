@@ -330,7 +330,7 @@ function renderUpdates() {
   const messages={
     idle:'尚未检查更新',current:'已是最新版本',available:`发现新版本 ${available}`,
     missingCLI:'未找到 GitHub CLI，请安装并登录后重试。',
-    unavailable:'无法连接更新源，请检查网络、GitHub CLI 登录状态和仓库权限。',
+    unavailable:'无法连接更新源，请检查网络和 GitHub CLI 登录状态。',
     invalid:'发布信息或安装包不完整，请稍后重试。'
   }
   byId('installedVersion').textContent=installed
@@ -351,7 +351,7 @@ function showUpdates() {
     <div class="group"><label class="row">自动检查更新<input type="checkbox" role="switch" id="automaticChecks"></label>
     <div class="row"><span>上次检查</span><span id="lastCheck" class="dim"></span></div></div>
     <p class="hint">每天检查一次正式版。发现新版时只在面板和菜单中提示，不会自动下载或安装。</p>
-    <p class="hint">更新源为 GitHub 私有仓库，需本机 GitHub CLI 已登录且有访问权限。</p></div>
+    <p class="hint">应用内检查需登录 GitHub CLI。也可直接从 GitHub 发布页下载，无需登录。</p></div>
     <div class="actions"><button data-act="close">关闭</button><button id="checkUpdates" data-act="checkUpdates">检查更新</button><button class="save" id="openRelease" data-act="openRelease" hidden></button></div>`)
   byId('automaticChecks').onchange=event=>send('setAutomaticChecks',{enabled:event.target.checked})
   renderUpdates()

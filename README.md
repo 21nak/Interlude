@@ -4,7 +4,8 @@
 <p align="center">
   <a href="https://github.com/IdleGoethe/Interlude/releases/latest"><strong>下载最新版</strong></a> ·
   <a href="CHANGELOG.md">版本与升级说明</a> ·
-  <a href="docs/RELEASING.md">构建与发布</a>
+  <a href="docs/RELEASING.md">构建与发布</a> ·
+  <a href="LICENSE">MIT 开源协议</a>
 </p>
 
 专注 25 分钟后，间奏会留给你完整的 5 分钟休息。比如第一轮，先用 3 秒准备，看向远处 20 秒，接下来的 **4 分 37 秒** 可以去倒杯水。回来后，再开始下一轮专注。
@@ -16,7 +17,7 @@
 
 ## 第一次使用
 
-1. **安装。** 需要 macOS 14 或更高版本。在 [Releases](https://github.com/IdleGoethe/Interlude/releases) 下载同一版本的 `Interlude-X.Y.Z-Universal.dmg` 和 `SHA256SUMS`，适用于 Apple 芯片和 Intel Mac。无需安装 Node.js 或其他运行环境。
+1. **下载。** 在[最新发布页](https://github.com/IdleGoethe/Interlude/releases/latest)的 **Assets** 中下载 `Interlude-X.Y.Z-Universal.dmg` 和 `SHA256SUMS`，无需登录 GitHub。支持 macOS 14 或更高版本，适用于 Apple 芯片和 Intel Mac，无需安装 Node.js。
 2. **校验。** 在这两个文件所在的目录运行 `shasum -a 256 -c SHA256SUMS`，确认文件名对应且结果为 `OK`。打开磁盘映像，将「间奏」拖到「应用程序」，推出映像。
 3. **找到图标。** 从「应用程序」打开间奏。它不占用程序坞，点菜单栏的心电波图标打开面板，右键查看版本、暂停专注或退出。如需登录时自动运行，打开面板底部的「开机自启」。
 4. **试一次。** 点「立即休息」开始下一项，或直接点一个动作。按 `Esc` 可随时返回桌面；全屏遮罩不会锁定系统账户，离开工位仍请使用 macOS 锁屏。
@@ -86,13 +87,13 @@
 - **现在检查**：右键菜单栏心电波图标 →「检查更新…」。也可打开面板右上角的「?」→「软件更新」，查看版本、上次检查时间和结果。
 - **发现新版**：面板标题旁会出现「有新版」，点击后可前往该版本的 GitHub 发布页。没有弹窗或声音，不影响专注、休息或会议。
 - **关闭自动检查**：在右键菜单或「软件更新」中关闭「自动检查更新」。关闭后仍可手动检查。
-- **检查失败**：仓库目前为私有，检查需要本机已登录且有仓库读取权限的 GitHub CLI（`/opt/homebrew/bin/gh` 或 `/usr/local/bin/gh`）。网络或权限异常会显示失败，不会误报已是最新版。网络错误或发布文件不完整时，自动检查会在一小时后重试。
+- **检查失败**：`0.1.2` 的应用内检查需要本机已登录的 GitHub CLI。此版本面板中的「私有仓库」提示已过时，不需要申请仓库权限。没有 GitHub CLI 时，直接打开[最新发布页](https://github.com/IdleGoethe/Interlude/releases/latest)查看版本或下载安装包即可。网络错误或发布文件不完整时，自动检查会在一小时后重试。
 
 <details><summary>查看软件更新面板</summary>
 <p><img src="docs/images/updates.png" width="356" alt="软件更新面板：当前版本、自动检查开关、上次检查时间和手动检查"></p>
 </details>
 
-升级前先看[各版本的安装与升级说明](CHANGELOG.md)，右键菜单栏图标退出，备份当前应用，再安装新版本。不要同时启动两份应用。没有私有仓库权限的朋友可以直接使用你分享的 DMG 和校验文件，但不能从该仓库检查新版。无需分享 GitHub 账号。
+升级前先看[各版本的安装与升级说明](CHANGELOG.md)，右键菜单栏图标退出，备份当前应用，再安装新版本。不要同时启动两份应用。
 
 ## 隐私
 
@@ -123,3 +124,7 @@ open dist/间奏.app
 ```
 
 `npm test` 离线验证界面、计时、节拍、提醒、本地存储与版本判断。`--verify` 使用临时数据检查原生菜单栏、WebKit 通信和模拟多屏、会议状态，不会注册登录项或联网。`bash scripts/test-updates.sh --live` 另行验证当前 GitHub CLI 能否读取线上版本。`npm run release` 生成通用安装包、校验文件和当版发布说明，不会自动上传。详见[发布流程](docs/RELEASING.md)。
+
+## 开源协议
+
+间奏采用 [MIT License](LICENSE)。你可以使用、修改、分发和商用。分发软件副本或其中的实质性部分时，请保留版权和许可声明。软件按原样提供，不附带任何担保。
