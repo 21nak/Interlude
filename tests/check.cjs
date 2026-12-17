@@ -680,6 +680,28 @@ scenario('匿名检查失败或限流不误报最新版，允许手动打开发�
   }),['eye',false])
   await click('skip');assert.equal(await page.locator('#updateBadge').isVisible(),true)
 })
+scenario('Windows 托盘接口使用 WebView2，提醒和开机自启发往本机，训练结束后继续休息',async({page,click,inspect,seek})=>{
+  await page.addInitScript(()=>{
+    window.events=[]
+    window.chrome ??= {}
+    window.chrome.webview={postMessage:message=>events.push(message)}
+  })
+  await page.reload()
+  assert.equal(await inspect(()=>events[0].command),'schedule')
+  await inspect(()=>updateLoginItem('off'))
+  assert.match(await page.locator('.loginItem').getAttribute('title'),/Windows/)
+  await page.click('#loginItem')
+  assert.deepEqual(await inspect(()=>events.at(-1)),{command:'setLoginItem',enabled:true})
+  await inspect(()=>showReminder('喝水吧',40))
+  assert.equal(await inspect(()=>events.at(-1).command),'reminder')
+  await click('eye');await seek(25)
+  assert.ok(await inspect(()=>session.completed && events.some(event=>event.command==='lock')))
+  assert.equal(await page.locator('#restClock').innerText(),'04:35')
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await inspect(()=>events.slice(-2).map(event=>event.command)),['unlock','schedule'])
+  await click('help')
+  assert.match(await page.locator('dialog').innerText(),/托盘图标/)
+})
 async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
   const entry=pathToFileURL(process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname,'../src/web/index.html')).href

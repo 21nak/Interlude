@@ -1,10 +1,12 @@
 'use strict'
-const bridge = window.webkit?.messageHandlers?.interlude
+const windowsHost = window.chrome?.webview
+const bridge = window.webkit?.messageHandlers?.interlude ?? windowsHost
 const send = (command, data = {}) => bridge?.postMessage({command, ...data})
 const byId = id => document.getElementById(id)
 const app = byId('app')
 const modal = byId('modal')
 if (bridge) document.documentElement.classList.add('native')
+if (windowsHost) document.documentElement.classList.add('windows')
 const paths = {
   bell:'M4 17h16l-2-4V9a6 6 0 1 0-12 0v4ZM10 20q2 2 4 0',plus:'M12 5v14M5 12h14',
   shrug:'M15.5 6.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM3 20v-2q0-3 4-3l3-2m4 0 3 2q4 0 4 3v2M2 10l2-2 2 2m12 0 2-2 2 2',
@@ -198,16 +200,17 @@ function showReminder(text,minutes,preview=false) {
   banner.querySelector('small').textContent=`间奏 · 每 ${minutes} 分钟`
   banner.showPopover()
   for (const animation of banner.getAnimations({subtree:true})) animation.currentTime=0
-  if (volume) {
-    audioReady()
-    audio?.resume().then(()=>{
-      if (!banner.matches(':popover-open')) return
-      reminderTone(587.33,.85,0,volume)
-      reminderTone(880,1.08,.19,volume)
-    }).catch(()=>{})
-  }
+  if (volume) playReminderTone(volume,banner)
   clearTimeout(banner.hideTimer)
   banner.hideTimer=setTimeout(()=>banner.hidePopover(),preview?4000:12000)
+}
+function playReminderTone(volume,banner) {
+  audioReady()
+  audio?.resume().then(()=>{
+    if (banner && !banner.matches(':popover-open')) return
+    reminderTone(587.33,.85,0,volume)
+    reminderTone(880,1.08,.19,volume)
+  }).catch(()=>{})
 }
 function checkReminders() {
   const due=nextReminderTime()
@@ -228,7 +231,7 @@ function updateLoginItem(state) {
   toggle.checked=state==='on'
   const label=toggle.closest('label')
   label.querySelector('span').textContent=state==='approval'?'待批准':'开机自启'
-  label.title=state==='approval'?'前往系统设置批准开机自启':'登录 Mac 后在菜单栏启动间奏'
+  label.title=state==='approval'?'前往系统设置批准开机自启':windowsHost?'登录 Windows 后在系统托盘启动间奏':'登录 Mac 后在菜单栏启动间奏'
   toggle.onchange=()=>{
     const enabled=toggle.checked
     toggle.checked=loginState==='on'
@@ -308,7 +311,7 @@ function help() {
     <strong>到点会发生什么？</strong>
     <p>${bridge?'到点遮住所有屏幕，在鼠标所在屏幕跟练。':'网页版仅覆盖当前页。'}休息共 ${prefs.breakMinutes} 分钟，含准备、训练和自由休息。遮罩不提供密码保护。</p>
     <strong>怎么换练或退出？</strong>
-    <p>空格暂停，M 静音，N 换练，Esc 返回。${bridge?'右键菜单栏图标可退出。':''}不适就停。</p>
+    <p>空格暂停，M 静音，N 换练，Esc 返回。${windowsHost?'右键托盘图标可退出。':bridge?'右键菜单栏图标可退出。':''}不适就停。</p>
     <strong>记录会保存在哪里？</strong>
     <p>本机保留七天播放记录，点记录可停用或清除。${bridge?'在「免打扰」中调整会议和离席自动暂停。':''}</p>
     </div><div class="actions">${bridge?'<button data-act="updates">软件更新</button>':''}<button class="save" data-act="close">知道了</button></div>`)
@@ -1122,7 +1125,7 @@ function render() {
     }
     if (remainingBreak<=.32 && !session.fading && !reducedMotion.matches) {
       session.fading=true
-      if (bridge) send('fade',{duration:remainingBreak})
+      if (bridge && !windowsHost) send('fade',{duration:remainingBreak})
       else document.body.classList.add('returning')
     }
   } else {

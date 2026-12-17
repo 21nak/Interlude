@@ -1,0 +1,39 @@
+name: Windows desktop
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare NSIS and WebView2 runtime
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS installation failed' }
+          }
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe")) {
+            $setup = "$env:RUNNER_TEMP\WebView2Setup.exe"
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $signature = Get-AuthenticodeSignature $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'Invalid runtime signature' }
+            $install = Start-Process $setup -ArgumentList '/silent','/install' -PassThru -Wait
+            if ($install.ExitCode) { throw 'WebView2 runtime installation failed' }
+          }
+      - name: Build, install, exercise WebView2 and uninstall
+        shell: pwsh
+        run: ./scripts/windows.ps1 -VerifyInstall
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ github.sha }}
+          path: dist/Interlude-*-Windows-x64.exe
+          if-no-files-found: error
+          retention-days: 14
