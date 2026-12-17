@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -109,7 +108,9 @@ namespace Interlude
                     using (var response = await client.GetAsync(Latest))
                     {
                         var code = (int)response.StatusCode;
-                        if (code == 429 || code == 403) { Current.outcome = "rateLimited"; return; }
+                        bool limited = response.Headers.RetryAfter != null ||
+                            (response.Headers.TryGetValues("X-RateLimit-Remaining", out var values) && values.Contains("0"));
+                        if (code == 429 || (code == 403 && limited)) { Current.outcome = "rateLimited"; return; }
                         if (code != 200) { Current.outcome = "unavailable"; return; }
                         var version = Parse(await response.Content.ReadAsStringAsync());
                         if (version == null) { Current.outcome = "invalid"; return; }

@@ -71,7 +71,8 @@ namespace Interlude
                 if (!names.TryGetValue(processId, out string name))
                 {
                     try { using (var process = Process.GetProcessById(processId)) name = process.ProcessName.ToLowerInvariant(); }
-                    catch (Exception error) when (error is ArgumentException || error is Win32Exception || error is InvalidOperationException) { name = ""; }
+                    catch (Exception error) when (error is ArgumentException || error is Win32Exception || error is InvalidOperationException ||
+                        error is UnauthorizedAccessException || error is System.Security.SecurityException) { name = ""; }
                     names[processId] = name;
                 }
                 return name;

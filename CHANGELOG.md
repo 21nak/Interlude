@@ -4,7 +4,24 @@
 
 ## 未发布
 
-- 新增 Windows 10/11 x64 托盘版，使用 WebView2 共用计时、训练、提醒设置。安装包通过 Windows 运行器构建和自检，随 macOS 同版本发布。
+## [0.2.0] - 2026-12-17
+
+### 本版变化
+
+- **间奏来到 Windows。** 点击任务栏右下角的心电波图标打开面板，关闭面板后继续在系统托盘计时。支持开机自启、提前预告和拒绝推迟、喝水等自定义提醒、音效和心电波动效。
+- 两个平台共用专注计时、五项微练和自由休息。训练只占用设定的休息时间，剩余时间继续休息。支持多屏遮罩、离席暂停、会议检测和手动免打扰。
+- **从本版起一同发布。** 同一份发布说明和校验文件对应两份安装包。各端只检查本平台安装包，无需登录，不会自动安装。macOS 原有设置和操作方式不变。
+
+### 安装与升级
+
+- **Windows 10/11 x64**：下载 `Interlude-0.2.0-Windows-x64.exe`，需要 .NET Framework 4.8 和新版 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。在 PowerShell 运行 `Get-FileHash .\Interlude-0.2.0-Windows-x64.exe -Algorithm SHA256`，与 `SHA256SUMS` 的 EXE 一行核对。安装到当前用户，在开始菜单打开「间奏」，图标也可能位于托盘的隐藏区域。安装包未做 Authenticode 签名，若无法确认来源请停止安装。
+- **macOS 14+，Apple 芯片和 Intel 通用**：下载 `Interlude-0.2.0-Universal.dmg` 和 `SHA256SUMS`，运行 `shasum -a 256 --ignore-missing -c SHA256SUMS`，确认 DMG 显示 `OK`。临时签名，未经过 Apple 公证。退出旧版并备份，再拖入「应用程序」替换。沿用专注设置、提醒、训练记录和自动检查开关。
+- **回退**：macOS 退出后恢复旧应用；Windows 为首版，可从「设置 → 应用」卸载。个人设置保留在 `%LOCALAPPDATA%\Interlude\Data`。两个系统的记录仅在本机保存，不跨设备同步。
+
+### 已知限制
+
+- Windows 安装、启动、WebView2 跟练、暂停、自由休息和卸载已在 Windows Server 2022 运行器验证。尚未覆盖 Windows 10/11 实体机、真实多屏混合缩放、重启自启和 Intel Mac 真机。
+- 静音入会依赖应用版本、窗口和音频会话状态。钉钉、飞书和腾讯会议仅做模拟信号测试，可能误判或漏判，重要会议可手动开启免打扰。全屏遮罩不是系统安全锁屏。
 
 ## [0.1.3] - 2026-12-17
 

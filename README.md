@@ -1,6 +1,6 @@
 <p align="center"><img src="src/assets/Icon.png" alt="间奏应用图标" width="100"></p>
 <h1 align="center">间奏 · Interlude</h1>
-<p align="center"><strong>工作有节奏，休息有间奏。</strong><br>一款住在 macOS 菜单栏里的工位微练计时器。</p>
+<p align="center"><strong>工作有节奏，休息有间奏。</strong><br>住在 macOS 菜单栏和 Windows 系统托盘里的工位微练计时器。</p>
 <p align="center">
   <a href="https://github.com/IdleGoethe/Interlude/releases/latest"><strong>下载最新版</strong></a> ·
   <a href="CHANGELOG.md">版本与升级说明</a> ·
@@ -17,12 +17,22 @@
 
 ## 第一次使用
 
-1. **下载。** 在[最新发布页](https://github.com/IdleGoethe/Interlude/releases/latest)的 **Assets** 中下载 `Interlude-X.Y.Z-Universal.dmg` 和 `SHA256SUMS`，无需登录 GitHub。支持 macOS 14 或更高版本，适用于 Apple 芯片和 Intel Mac，无需安装 Node.js。
-2. **校验。** 在这两个文件所在的目录运行 `shasum -a 256 -c SHA256SUMS`，确认文件名对应且结果为 `OK`。打开磁盘映像，将「间奏」拖到「应用程序」，推出映像。
-3. **找到图标。** 从「应用程序」打开间奏。它不占用程序坞，点菜单栏的心电波图标打开面板，右键查看版本、暂停专注或退出。如需登录时自动运行，打开面板底部的「开机自启」。
-4. **试一次。** 点「立即休息」开始下一项，或直接点一个动作。按 `Esc` 可随时返回桌面；全屏遮罩不会锁定系统账户，离开工位仍请使用 macOS 锁屏。
+从[最新发布页](https://github.com/IdleGoethe/Interlude/releases/latest)的 **Assets** 下载对应的安装包和 `SHA256SUMS`。无需登录 GitHub，不用安装 Node.js。`X.Y.Z` 代表发布页上的版本号。
 
-> 目前采用临时签名，未经 Apple 公证。若提示无法验证开发者，请先核对可信来源和校验值，再按[安装说明](docs/安装说明.txt)操作。若文件损坏、校验失败或系统提示存在恶意软件，请停止安装。无需关闭系统安全功能。
+| 系统 | 选择哪个文件 | 如何安装和打开 |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | `Interlude-X.Y.Z-Windows-x64.exe` | 运行安装程序，从开始菜单打开「间奏」。点任务栏右下角的心电波图标，找不到时展开隐藏图标。需要 .NET Framework 4.8 和新版 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。 |
+| macOS 14+（Apple 芯片 / Intel） | `Interlude-X.Y.Z-Universal.dmg` | 将间奏拖到「应用程序」，推出映像后打开。点屏幕上方菜单栏的心电波图标，不占用程序坞。 |
+
+<details><summary>校验下载、签名和卸载说明</summary>
+
+- **Windows**：在下载目录打开 PowerShell，运行 `Get-FileHash .\Interlude-X.Y.Z-Windows-x64.exe -Algorithm SHA256`，核对结果与 `SHA256SUMS` 中 EXE 一行一致。安装包未经 Authenticode 签名，系统可能提示未知发布者。卸载前先退出，再到「设置 → 应用」卸载；设置保留在 `%LOCALAPPDATA%\Interlude\Data`。
+- **macOS**：在下载目录执行 `shasum -a 256 --ignore-missing -c SHA256SUMS`，确认下载的 DMG 显示 `OK`。目前采用临时签名，未经 Apple 公证。首次打开可参考 [macOS 安装说明](docs/安装说明.txt)。
+- 来源不明、文件损坏、校验失败或系统提示恶意软件时，请停止安装。不要关闭系统安全功能。
+
+</details>
+
+点「立即休息」或直接选一个动作。按 `Esc` 可随时返回桌面。关闭面板后仍会计时，右键图标可暂停或退出；要在登录时自动运行，打开面板底部的「开机自启」。全屏遮罩不会锁定系统账户，离开工位仍请使用系统锁屏。
 
 ## 设置你的节奏
 
@@ -69,7 +79,7 @@
 
 ### 开会、离席和投屏
 
-- **会议中自动暂停**：在「免打扰」中开启。钉钉、飞书和腾讯会议即使静音入会，也会结合本机窗口、进程、音频活动及阻止显示器休眠等信号判断。确认和恢复可能需要几秒。部分系统不支持识别，网页会议或未连接音频时可能漏判，重要演示建议手动免打扰。
+- **会议中自动暂停**：在「免打扰」中开启。钉钉、飞书和腾讯会议静音入会时，结合进程、窗口布局和音频活动推断；macOS 还会参考阻止显示器休眠的状态。确认和恢复可能需要几秒。版本差异、网页会议或未连接音频可能导致误判或漏判，重要演示建议手动免打扰。
 - **离席自动暂停**：默认连续 5 分钟没有输入时暂停，可改为 1、3、10、15 分钟或关闭。自动暂停期间，专注和自定义提醒都保留剩余时间；会议和离席条件都解除后才继续。
 - **手动控制**：普通暂停只停专注。如果连喝水提醒也不想收到，选择「免打扰」15、30、60、120 分钟或直到手动继续。
 - **多屏**：扩展显示时在鼠标所在的屏幕跟练，其他屏幕同步显示倒计时。识别到镜像投屏时不弹出休息或提醒。普通窗口共享不等于镜像投屏。
@@ -82,11 +92,11 @@
 
 ## 检查更新
 
-从 `0.1.3` 起，检查更新**无需登录 GitHub，也无需安装 GitHub CLI**。如果旧版提示需要登录，直接从[最新发布页](https://github.com/IdleGoethe/Interlude/releases/latest)手动升级一次即可。
+检查更新**无需登录 GitHub，也无需安装 GitHub CLI**。从 `0.2.0` 起，两个平台使用同一个版本号和发布页，分别检查对应安装包。如果旧版提示需要登录，直接从[最新发布页](https://github.com/IdleGoethe/Interlude/releases/latest)手动升级一次即可。
 
 间奏默认在首次启动时检查 GitHub 正式版，此后每 24 小时检查一次。关闭应用时不检查，下次启动或从睡眠唤醒时会检查是否到期。只提示新版，不自动下载、安装或重启。
 
-- **现在检查**：右键菜单栏心电波图标 →「检查更新…」。也可打开面板右上角的「?」→「软件更新」，查看版本、上次检查时间和结果。
+- **现在检查**：右键菜单栏或托盘的心电波图标 →「检查更新…」。也可打开面板右上角的「?」→「软件更新」，查看版本、上次检查时间和结果。
 - **发现新版**：面板标题旁会出现「有新版」，点击后可前往该版本的 GitHub 发布页。没有弹窗或声音，不影响专注、休息或会议。
 - **关闭自动检查**：在右键菜单或「软件更新」中关闭「自动检查更新」。关闭后仍可手动检查。
 - **检查失败**：网络异常、GitHub 限流或附件未上传完整时，面板会提示原因，不会误报已是最新版。可点击「打开发布页」自行查看；如果之前已发现新版，仍会保留该版本的入口。开启自动检查时，一小时后重试。
@@ -95,7 +105,7 @@
 <p><img src="docs/images/updates.png" width="356" alt="软件更新面板：当前版本、自动检查开关、上次检查时间和手动检查"></p>
 </details>
 
-升级前先看[各版本的安装与升级说明](CHANGELOG.md)，右键菜单栏图标退出，备份当前应用，再安装新版本。不要同时启动两份应用。
+升级前先看[各版本的安装与升级说明](CHANGELOG.md)，右键图标退出，备份当前应用，再安装新版本。偏好、提醒和训练记录仅保留在各自的电脑上，不跨设备同步。
 
 ## 隐私
 
@@ -108,13 +118,16 @@
 | 目录 | 内容 |
 | --- | --- |
 | [src/macos](src/macos) | Swift 原生窗口、菜单栏、活动检测和应用配置 |
+| [src/windows](src/windows) | C#、WinForms、WebView2、系统托盘、活动检测与安装程序 |
 | [src/web](src/web) | 计时逻辑、设置面板、训练画面与音效 |
 | [src/assets](src/assets) | 应用图标 |
 | [scripts](scripts) | 通用构建、提示音生成、版本校验和打包 |
-| [tests](tests) | Playwright 回归场景和 Swift 更新检查测试 |
+| [tests](tests) | Playwright 回归场景、Swift 更新检查和 Windows 桌面自检 |
 | [docs](docs) | 安装说明、发布流程和功能截图 |
 
-开发环境：macOS 14+、带 Swift 6 的 Xcode 命令行工具、Node.js 22+ 和 npm。在有图形会话的 Mac 上执行：
+**Windows**：使用 PowerShell 7、VS 2022 Build Tools（MSBuild、Roslyn、.NET Framework 4.8 目标包）、WebView2 和 NSIS 3。在仓库根目录执行 `pwsh -File scripts/windows.ps1`，从 `dist` 获取安装包。WebView2 SDK 固定版本并校验 SHA-256。安装测试见 [Windows 工作流](.github/workflows/windows.yml)。
+
+**macOS**：需要 macOS 14+、带 Swift 6 的 Xcode 命令行工具、Node.js 22+ 和 npm。在有图形会话的 Mac 上执行：
 
 ```bash
 npm ci
@@ -125,8 +138,10 @@ dist/间奏.app/Contents/MacOS/Interlude --verify
 open dist/间奏.app
 ```
 
-`npm test` 离线验证界面、计时、节拍、提醒、本地存储与版本判断。`--verify` 使用临时数据检查原生菜单栏、WebKit 通信和模拟多屏、会议状态，不会注册登录项或联网。`bash scripts/test-updates.sh --live` 另行验证匿名检查能否读取线上版本。`npm run release` 生成通用安装包、校验文件和当版发布说明，不会自动上传。详见[发布流程](docs/RELEASING.md)。
+`npm test` 离线验证界面、计时、节拍、提醒、本地存储与版本判断。`--verify` 使用临时数据检查原生菜单栏、WebKit 通信和模拟多屏、会议状态，不会注册登录项或联网。`bash scripts/test-updates.sh --live` 另行验证匿名检查能否读取线上版本。维护者使用 `npm run release` 汇总同一提交的双端安装包和校验文件，不会自动上传。详见[发布流程](docs/RELEASING.md)。
 
 ## 开源协议
 
 间奏采用 [MIT License](LICENSE)。你可以使用、修改、分发和商用。分发软件副本或其中的实质性部分时，请保留版权和许可声明。软件按原样提供，不附带任何担保。
+
+Windows 包随附 Microsoft WebView2 SDK 的再分发组件及其 `WebView2-LICENSE.txt` 和 `WebView2-NOTICE.txt`，这些组件遵循各自的许可。

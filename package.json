@@ -5,7 +5,8 @@
   "scripts": {
     "test": "node --check src/web/app.js && bash scripts/test-updates.sh && node tests/check.cjs",
     "build": "bash scripts/build.sh",
-    "release": "bash scripts/release.sh"
+    "release": "bash scripts/release.sh",
+    "publish:release": "bash scripts/publish.sh"
   },
   "devDependencies": {
     "playwright": "1.58.0"

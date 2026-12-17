@@ -45,6 +45,9 @@ namespace Interlude
             if (plan.deadline <= Program.Now || plan.notice == 0) throw new Exception("Initial timer");
             BuildMenu();
             if (menu.Items.Count < 6) throw new Exception("Tray menu");
+            int menuSize = menu.Items.Count;
+            BuildMenu();
+            if (menu.Items.Count != menuSize) throw new Exception("Tray menu reopen");
             var core = web.CoreWebView2;
             string check = await core.ExecuteScriptAsync("!!windowsHost && !!byId('loginItem') && document.querySelectorAll('.option').length===5");
             if (check != "true") throw new Exception("Windows bridge");
@@ -64,11 +67,21 @@ namespace Interlude
             await Until(() => plan.deadline - Program.Now < 9000, "hidden timer");
             await core.ExecuteScriptAsync("declineNotice(deadline);true");
             await Until(() => plan.deadline - Program.Now > 270000, "deferral");
+            await core.ExecuteScriptAsync("prefs.idleMinutes=0;scheduleFocus(1500);home();notify();true");
+            await Until(() => plan.deadline - Program.Now <= 1500 && plan.idleMinutes == 0, "timer armed");
+            if (Visible) throw new Exception("Panel should stay hidden");
+            nextProbe = long.MaxValue;
+            clock.Start();
+            await Until(() => banner.Visible && !banner.IsReminder, "hidden notice");
+            await Until(() => locked && Visible && !banner.Visible, "scheduled break");
+            await core.ExecuteScriptAsync("act('skip');true");
+            await Until(() => !locked && !Visible && plan.deadline > Program.Now, "return to tray");
+            clock.Stop();
             ShowPanel();
             await Task.Run(() => Activity.Observe());
             Activity.IdleMilliseconds();
             Activity.Mirroring();
-            File.WriteAllText(Program.Report, "PASS: Interlude " + Program.Version + " WebView2, tray, reminder, cover, pause, free rest, hidden timer, snooze, activity and release checks");
+            File.WriteAllText(Program.Report, "PASS: Interlude " + Program.Version + " WebView2, tray reopen, reminder, cover, pause, free rest, hidden notice, scheduled break, return to tray, snooze, activity and release checks");
             Quit();
         }
     }

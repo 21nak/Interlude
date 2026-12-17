@@ -104,11 +104,11 @@ namespace Interlude
                 {
                     endpoints.Item(index, out IDevice device);
                     try { Read(device, active); }
-                    catch (COMException) { }
+                    catch (Exception error) when (error is COMException || error is UnauthorizedAccessException) { }
                     finally { Marshal.ReleaseComObject(device); }
                 }
             }
-            catch (COMException) { }
+            catch (Exception error) when (error is COMException || error is UnauthorizedAccessException) { }
             finally
             {
                 if (endpoints != null) Marshal.ReleaseComObject(endpoints);

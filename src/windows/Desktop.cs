@@ -139,7 +139,12 @@ namespace Interlude
 
         private void BuildMenu()
         {
-            while (menu.Items.Count > 0) menu.Items[0].Dispose();
+            while (menu.Items.Count > 0)
+            {
+                var item = menu.Items[0];
+                menu.Items.RemoveAt(0);
+                item.Dispose();
+            }
             menu.Items.Add("间奏 · " + Program.Version, null, (sender, args) => ShowPanel());
             menu.Items.Add(new ToolStripSeparator());
             if (locked) menu.Items.Add("结束休息", null, (sender, args) => Dismiss());
@@ -336,7 +341,7 @@ namespace Interlude
                 return;
             }
             if (suspended || sessionLocked) return;
-            if (now >= nextUpdate) { nextUpdate = now + 30000; updates.Schedule(); }
+            if (!Program.Verify && now >= nextUpdate) { nextUpdate = now + 30000; updates.Schedule(); }
             if (locked)
             {
                 tray.Text = counter;

@@ -1,6 +1,6 @@
 # 间奏发布流程
 
-[`src/macos/Info.plist`](../src/macos/Info.plist) 是应用版本的唯一来源，[CHANGELOG.md](../CHANGELOG.md) 是用户升级说明和 GitHub Release 正文的共同来源。每次发版只写一份说明，发布后不要移动标签或替换同版本的安装包。
+从 `0.2.0` 起，每个正式版本必须同时发布 macOS Universal DMG、Windows x64 EXE 和一份 `SHA256SUMS`。不单发、不复用旧安装包。两端版本号都取自 [`src/macos/Info.plist`](../src/macos/Info.plist)，[CHANGELOG.md](../CHANGELOG.md) 是用户升级说明和 GitHub Release 正文的共同来源。发布后不要移动标签或替换同版本的安装包。
 
 ## 开发时
 
@@ -31,43 +31,46 @@
 未覆盖的系统、设备或使用场景，以及用户可以采取的替代做法。
 ```
 
-3. 在计划标记的干净提交上，按 [README](../README.md) 安装开发依赖。运行下列命令，确认应用版本、发布说明和安装包匹配：
+3. 按 [README](../README.md) 安装开发依赖，确认 `npm test` 通过，提交并推送到 `main`。每次推送自动触发 [Windows desktop](../.github/workflows/windows.yml)。Windows Server 2022 运行器会编译 x64 应用、制作当前用户安装包、静默安装、比对文件、用 WebView2 跑 `--verify`、卸载。任一步失败都不上传安装包。工作流只有读取仓库权限，不发布 Release。
+
+4. 在 Mac 上检查 `gh auth status`、`git remote -v`、`git status -sb`，核对仓库、账号和可见性。`gh` 只用于维护者构建及发布，用户端不需要。等待同一提交的 Windows 构建通过，再在干净工作区执行：
 
 ```bash
 version=$(plutil -extract CFBundleShortVersionString raw src/macos/Info.plist)
 tag="v$version"
 image="Interlude-$version-Universal.dmg"
+windows="Interlude-$version-Windows-x64.exe"
+gh run list --workflow windows.yml --commit "$(git rev-parse HEAD)" --limit 1
 npm run release
 (cd dist && shasum -a 256 -c SHA256SUMS)
 cat dist/RELEASE.md
 ```
 
-打包时 `scripts/notes.cjs` 会阻止未整理的变更、版本不匹配、当前版本重复、日期错误或缺少必填小节的发布。`scripts/release.sh` 会构建双架构应用，验证签名，运行原生自检与打包后页面测试，再生成和校验 DMG。失败时停止，不要上传 `dist` 中上次生成的文件。
+`scripts/notes.cjs` 阻止未整理的变更、版本不匹配、版本重复、日期错误或缺少必填小节的发布。`scripts/windows-artifact.sh` 只读取当前提交在 `main` 的成功构建，校验 GitHub 制品 SHA-256、唯一文件名及 EXE 文件头。制品保留 14 天，过期可从 Actions 手动重跑当前提交。`scripts/release.sh` 在 Mac 上构建双架构应用，验证签名，运行原生自检与打包后页面测试，校验 DMG，并生成包含两个文件的 `SHA256SUMS`。失败时停止，不要上传 `dist` 中上次生成的文件。
 
-4. 实机检查：挂载 DMG，核对应用、安装说明和 Applications 快捷方式。打开面板，试一次训练转自由休息、快捷键、喝水提醒和暂停恢复。从第二版起另测上一版升级与设置保留。模拟检测不能替代静音会议、Intel 真机或重启登录测试，未验证的范围写入说明。
+5. 实机检查：挂载 DMG，核对应用、安装说明和 Applications 快捷方式。Windows 检查开始菜单、托盘、升级及卸载。两端都要检查训练转自由休息、快捷键、喝水提醒、暂停恢复和升级保留设置。模拟检测和云端运行器不能替代 Windows 10/11、静音会议、混合 DPI 多屏、Intel Mac 或重启登录实测。未验证的范围写入说明。
 
 ## 发布与复核
 
-核对 `gh auth status`、`git remote -v`、`git status -sb`，确认目标仓库、可见性和提交。确认本地与远端均没有同名标签或 Release。仅在确定发布后执行：
+确认本地与远端均没有同名标签或 Release，核对 `dist/RELEASE.md` 和待公开文件，仅在确定发布后执行：
 
 ```bash
-git tag -a "$tag" -m "间奏 · Interlude $version"
-git push --atomic origin main "refs/tags/$tag"
-gh release create "$tag" "dist/$image" dist/SHA256SUMS \
-  --latest --verify-tag --title "间奏 · Interlude $version" --notes-file dist/RELEASE.md
+npm run publish:release
 gh release view "$tag" --json url,isDraft,isPrerelease,assets
 bash scripts/test-updates.sh --live
 ```
 
-`gh` 只用于维护者发布。应用和 `--live` 测试匿名访问 GitHub `releases/latest`，不应依赖维护者凭据。确认线上检查返回本次 `vX.Y.Z`，且 `Interlude-X.Y.Z-Universal.dmg` 和 `SHA256SUMS` 都已上传、非空。草稿、预发布和缺文件的版本不会提示用户安装。若变更仓库或文件命名，需同步评估已安装客户端的兼容性。
+`scripts/publish.sh` 核对干净 `main`、远端提交、构建提交、正文和两端哈希，创建标签并通过一次 `gh release create` 发布三个附件。`scripts/verify-release.cjs` 比对线上 Latest、正文、三个附件的名称、大小和摘要。自动检查匿名读取 `releases/latest`，只提示具备本平台安装包及 `SHA256SUMS` 的正式版；限流不代表已是最新版。变更仓库或文件名需评估已安装客户端的兼容性。
 
 从 GitHub 重新下载并验证，不只检查本地文件：
 
 ```bash
 review=$(mktemp -d)
-gh release download "$tag" --dir "$review" -p "$image" -p SHA256SUMS
+gh release download "$tag" --dir "$review" -p "$image" -p "$windows" -p SHA256SUMS
 (cd "$review" && shasum -a 256 -c SHA256SUMS)
 cmp "dist/$image" "$review/$image"
+cmp "dist/$windows" "$review/$windows"
+cmp dist/SHA256SUMS "$review/SHA256SUMS"
 ```
 
 确认指向正确提交、下载链接可用、正文和日志一致。若发布中断，先查看远端标签和附件再决定下一步。已发布版本若有问题，用新补丁版本更正，在「安装与升级」说明上一版的处理方法。
