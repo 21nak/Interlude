@@ -627,6 +627,50 @@ scenario('预览使用当前提醒音量，保存不重置计时，静音独立�
   await inspect(()=>{prefs.sound=false;reminderCooldown=0;prefs.reminders[0].due=1;tick(true);tick(true)})
   assert.deepEqual(await inspect(()=>alerts.map(message=>message.volume)),[0,25])
 })
+scenario('后台检查只显示新版标记，不打断专注、不自动下载，更新入口由用户触发',async({page,click,inspect})=>{
+  await page.addInitScript(()=>{
+    window.events=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:data=>events.push(data)}}}
+  })
+  await page.reload()
+  const before=await inspect(()=>[deadline,prefs.reminders[0].due])
+  await click('settings');await page.fill('#minutes','37')
+  await inspect(()=>setUpdateState({installed:'0.1.2',available:'0.1.10',automatic:true,checking:false,checkedAt:Date.now(),outcome:'available'}))
+  assert.equal(await page.inputValue('#minutes'),'37')
+  assert.equal(await inspect(()=>events.some(event=>event.command==='openRelease')),false)
+  await click('close');await inspect(()=>home())
+  assert.equal(await page.locator('#updateBadge').count(),1)
+  await page.click('#updateBadge')
+  assert.match(await page.locator('#updateStatus').innerText(),/发现新版本 0\.1\.10/)
+  await click('openRelease')
+  assert.deepEqual(await inspect(()=>events.at(-1)),{command:'openRelease'})
+  await page.uncheck('#automaticChecks')
+  assert.deepEqual(await inspect(()=>events.at(-1)),{command:'setAutomaticChecks',enabled:false})
+  await click('checkUpdates')
+  assert.deepEqual(await inspect(()=>events.at(-1)),{command:'checkUpdates'})
+  await inspect(()=>setUpdateState({...updateState,checking:true,automatic:false}))
+  assert.equal(await page.locator('#checkUpdates').isDisabled(),true)
+  await inspect(()=>setUpdateState({...updateState,checking:false,available:'',outcome:'current'}))
+  assert.equal(await page.locator('#openRelease').isVisible(),false)
+  assert.equal(await page.locator('#updateBadge').count(),0)
+  assert.deepEqual(await inspect(()=>[deadline,prefs.reminders[0].due]),before)
+})
+scenario('软件更新仅原生版可用，无权限和网络失败不误报最新版，训练中不弹窗',async({page,click,inspect})=>{
+  await click('help');assert.equal(await page.locator('[data-act=updates]').count(),0)
+  await page.addInitScript(()=>window.webkit={messageHandlers:{interlude:{postMessage:()=>{}}}})
+  await page.reload();await click('help');await click('updates')
+  for (const outcome of ['missingCLI','invalid','unavailable']) {
+    await page.evaluate(value=>setUpdateState({installed:'0.1.2',available:'',automatic:true,checking:false,checkedAt:Date.now(),outcome:value}),outcome)
+    assert.doesNotMatch(await page.locator('#updateStatus').innerText(),/最新版本|正在读取/)
+    assert.equal(await inspect(()=>modal.scrollHeight<=modal.clientHeight && modal.querySelector('.sheet').scrollHeight<=modal.querySelector('.sheet').clientHeight),true)
+  }
+  await page.keyboard.press('Escape');await click('eye')
+  assert.deepEqual(await inspect(()=>{
+    setUpdateState({...updateState,outcome:'available',available:'1.0.0'});showUpdates()
+    return [session.kind,modal.open]
+  }),['eye',false])
+  await click('skip');assert.equal(await page.locator('#updateBadge').isVisible(),true)
+})
 async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
   const entry=pathToFileURL(process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname,'../src/web/index.html')).href

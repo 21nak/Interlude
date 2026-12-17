@@ -54,9 +54,12 @@ cat dist/RELEASE.md
 git tag -a "$tag" -m "间奏 · Interlude $version"
 git push --atomic origin main "refs/tags/$tag"
 gh release create "$tag" "dist/$image" dist/SHA256SUMS \
-  --verify-tag --title "间奏 · Interlude $version" --notes-file dist/RELEASE.md
+  --latest --verify-tag --title "间奏 · Interlude $version" --notes-file dist/RELEASE.md
 gh release view "$tag" --json url,isDraft,isPrerelease,assets
+bash scripts/test-updates.sh --live
 ```
+
+自动检查使用 GitHub `releases/latest`。确认线上检查返回本次 `vX.Y.Z`，且 `Interlude-X.Y.Z-Universal.dmg` 和 `SHA256SUMS` 都已上传。草稿、预发布和缺文件的版本不会提示用户安装。若变更仓库或文件命名，需同步评估已安装客户端的兼容性。
 
 从 GitHub 重新下载并验证，不只检查本地文件：
 

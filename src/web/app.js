@@ -258,7 +258,10 @@ function home() {
   <div class="row tail"><button data-act="history" class="dim">${icon('clock')}今日休息 ${today().length} 次${icon('right')}</button>
   ${bridge?'<label class="line dim loginItem"><span>开机自启</span><input id="loginItem" role="switch" aria-label="开机自启" type="checkbox" disabled></label>':''}
   <button data-act="reminders" class="reminderLink">${icon('bell')}提醒${prefs.reminders.some(item=>item.enabled)?'<i></i>':''}</button>${bridge?button('quit','power','退出间奏'):'<span class="dim">网页预览</span>'}</div></section>`
-  if (bridge) updateLoginItem(loginState)
+  if (bridge) {
+    updateLoginItem(loginState)
+    renderUpdates()
+  }
   const work=app.querySelector('.work')
   work.insertAdjacentHTML('afterbegin',valley)
   work.classList.toggle('quiet',held!==null || presenting || outside || !!pausedAt)
@@ -308,7 +311,50 @@ function help() {
     <p>空格暂停，M 静音，N 换练，Esc 返回。${bridge?'右键菜单栏图标可退出。':''}不适就停。</p>
     <strong>记录会保存在哪里？</strong>
     <p>本机保留七天播放记录，点记录可停用或清除。${bridge?'在「免打扰」中调整会议和离席自动暂停。':''}</p>
-    </div><div class="actions"><button class="save" data-act="close">知道了</button></div>`)
+    </div><div class="actions">${bridge?'<button data-act="updates">软件更新</button>':''}<button class="save" data-act="close">知道了</button></div>`)
+}
+let updateState=null
+function setUpdateState(info) {
+  updateState=info
+  renderUpdates()
+}
+function renderUpdates() {
+  if (!updateState) return
+  const {installed,automatic,available,checkedAt,outcome,checking}=updateState
+  const title=app.querySelector('.panel .line.title')
+  if (title && available && !byId('updateBadge')) {
+    title.insertAdjacentHTML('beforeend','<button class="nextMark" id="updateBadge" data-act="updates">有新版</button>')
+  }
+  if (!available) byId('updateBadge')?.remove()
+  if (!byId('automaticChecks')) return
+  const messages={
+    idle:'尚未检查更新',current:'已是最新版本',available:`发现新版本 ${available}`,
+    missingCLI:'未找到 GitHub CLI，请安装并登录后重试。',
+    unavailable:'无法连接更新源，请检查网络、GitHub CLI 登录状态和仓库权限。',
+    invalid:'发布信息或安装包不完整，请稍后重试。'
+  }
+  byId('installedVersion').textContent=installed
+  byId('automaticChecks').checked=automatic
+  byId('lastCheck').textContent=checkedAt?new Date(checkedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'尚未检查'
+  byId('updateStatus').textContent=checking?'正在检查更新…':messages[outcome]
+  byId('checkUpdates').disabled=checking
+  byId('checkUpdates').classList.toggle('save',!available)
+  byId('checkUpdates').textContent=checking?'检查中…':'检查更新'
+  byId('openRelease').hidden=!available
+  byId('openRelease').textContent=`查看 ${available}`
+}
+function showUpdates() {
+  if (!bridge || session) return
+  dialog('软件更新',`<div class="sheet">
+    <div class="group"><div class="row"><strong>间奏 · Interlude</strong><span class="dim" id="installedVersion"></span></div>
+    <div class="row"><span id="updateStatus" role="status" aria-live="polite">正在读取版本…</span></div></div>
+    <div class="group"><label class="row">自动检查更新<input type="checkbox" role="switch" id="automaticChecks"></label>
+    <div class="row"><span>上次检查</span><span id="lastCheck" class="dim"></span></div></div>
+    <p class="hint">每天检查一次正式版。发现新版时只在面板和菜单中提示，不会自动下载或安装。</p>
+    <p class="hint">更新源为 GitHub 私有仓库，需本机 GitHub CLI 已登录且有访问权限。</p></div>
+    <div class="actions"><button data-act="close">关闭</button><button id="checkUpdates" data-act="checkUpdates">检查更新</button><button class="save" id="openRelease" data-act="openRelease" hidden></button></div>`)
+  byId('automaticChecks').onchange=event=>send('setAutomaticChecks',{enabled:event.target.checked})
+  renderUpdates()
 }
 function releasePending() {
   if (!pending || modal.open || session || (!bridge && document.hidden)) return
@@ -1197,6 +1243,9 @@ function act(action,control) {
   else if (action==='saveReminders') saveReminders()
   else if (action==='settings') settings()
   else if (action==='help') help()
+  else if (action==='updates') showUpdates()
+  else if (action==='checkUpdates' && !updateState?.checking) send('checkUpdates')
+  else if (action==='openRelease' && updateState?.available) send('openRelease')
   else if (action==='listen' && byId('sound').checked) ringTrainingBell()
   else if (action.startsWith('tab')) selectTab(action)
   else if (action.startsWith('preset') || action.startsWith('restPreset')) {

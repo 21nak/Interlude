@@ -32,6 +32,7 @@ final class Player: WKWebView {
 @MainActor
 final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    private lazy var updates = UpdateChecker(version: version)
     private let verifying = CommandLine.arguments.contains("--verify")
     private var backgroundLaunch = CommandLine.arguments.contains("--background")
     private var status: NSStatusItem?
@@ -122,6 +123,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         configureNotice()
         configureReminder()
         if !verifying {
+            updates.didChange = { [weak self] in self?.syncUpdates() }
             let iconName = "InterludeIcon"
             UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position \(iconName)": 190.0])
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -201,7 +203,33 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     }
 
     private var statusHint: String {
-        ["间奏", lastText, "点按打开，右键显示菜单"].filter { !$0.isEmpty }.joined(separator: " · ")
+        let update = !verifying && updates.state.releaseURL != nil ? "有新版本 \(updates.state.available)" : ""
+        return ["间奏", lastText, update, "点按打开，右键显示菜单"].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func syncUpdates() {
+        guard !verifying, started else { return }
+        let state = updates.state
+        let info: [String: Any] = ["installed": version, "automatic": state.automatic, "available": state.available,
+                                   "checkedAt": state.checkedAt * 1000, "outcome": state.outcome.rawValue, "checking": updates.checking]
+        status?.button?.toolTip = statusHint
+        player.callAsyncJavaScript("setUpdateState(info)", arguments: ["info": info], in: nil, in: .page, completionHandler: nil)
+    }
+
+    @objc private func checkForUpdates() {
+        guard !locked, !verifying else { return }
+        showMain()
+        player.evaluateJavaScript("showUpdates()")
+        updates.check()
+    }
+
+    @objc private func openRelease() {
+        guard !locked, !verifying, let url = updates.state.releaseURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func toggleAutomaticChecks() {
+        updates.setAutomatic(!updates.state.automatic)
     }
 
     private static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
@@ -277,6 +305,11 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             add(login == .requiresApproval ? "开机自启（待批准）…" : "开机自启", #selector(toggleLoginItem))
             menu.items.last?.state = login == .enabled ? .on : .off
             if login == .requiresApproval { add("移除待批准的登录项", #selector(removeLoginItem)) }
+            menu.addItem(.separator())
+            if updates.state.releaseURL != nil { add("查看新版 \(updates.state.available)…", #selector(openRelease)) }
+            add(updates.checking ? "正在检查更新…" : "检查更新…", #selector(checkForUpdates))
+            add("自动检查更新", #selector(toggleAutomaticChecks))
+            menu.items.last?.state = updates.state.automatic ? .on : .off
         }
         menu.addItem(.separator())
         add("退出间奏", #selector(quit))
@@ -307,6 +340,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     @objc private func wake() {
         guard sleeping else { return }
         sleeping = false
+        if !verifying { updates.schedule() }
         update()
     }
 
@@ -641,7 +675,16 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             noticeDetail.stringValue = nextFocus > 0 ? "已达目标 · 下一轮 \(nextFocus) 分钟" : "间奏 · " + (data["lesson"] as? String ?? "准备休息一下")
             snoozeButton.title = "拒绝 · 推迟 \(data["snooze"] as? Int ?? 5) 分钟"
             update()
-            if firstLaunch && !verifying && !locked && !backgroundLaunch { showMain() }
+            if firstLaunch && !verifying {
+                syncUpdates()
+                updates.schedule()
+                if !locked && !backgroundLaunch { showMain() }
+            }
+        case "checkUpdates", "setAutomaticChecks", "openRelease":
+            guard !verifying, !locked, message.webView?.url?.standardizedFileURL == entry.standardizedFileURL else { return }
+            if command == "checkUpdates" { updates.check() }
+            if command == "openRelease" { openRelease() }
+            if command == "setAutomaticChecks", let enabled = data["enabled"] as? Bool { updates.setAutomatic(enabled) }
         case "setLoginItem":
             guard message.webView?.url?.standardizedFileURL == entry.standardizedFileURL,
                   let enabled = data["enabled"] as? Bool else { return }
@@ -737,7 +780,21 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             player.evaluateJavaScript("scheduleFocus();notify()")
         case (33,"schedule"):
             previewStep = 20
-            player.evaluateJavaScript("updateLoginItem('off');byId('loginItem').click()")
+            let sample: [String: Any] = ["installed": version, "automatic": true, "available": "1.0.0",
+                                         "checkedAt": 1000, "outcome": "available", "checking": false]
+            player.callAsyncJavaScript("""
+            const before=deadline
+            setUpdateState(info)
+            byId('updateBadge').click()
+            const displayed=modal.open && byId('automaticChecks').checked && !byId('openRelease').hidden
+            modal.close()
+            setUpdateState({...info,available:'',outcome:'current'})
+            return displayed && !byId('updateBadge') && before===deadline
+            """, arguments: ["info": sample], in: nil, in: .page) { [weak self] result in
+                guard case .success(let value) = result, value as? Bool == true else { fatalError("Update panel verification failed") }
+                print("PASS: native update badge, panel and check state without a live request or focus reset")
+                self?.player.evaluateJavaScript("updateLoginItem('off');byId('loginItem').click()")
+            }
         case (10,"reminder"):
             precondition(!locked && !reminder.isVisible && reminderExpiry > Date())
             precondition(reminderTitle.stringValue == "喝口水吧" && reminderDetail.stringValue.contains("40 分钟"))

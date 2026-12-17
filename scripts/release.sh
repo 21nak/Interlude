@@ -8,6 +8,7 @@ mkdir -p "$output"
 work=$(mktemp -d "$output/.release.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 node scripts/notes.cjs "$version" > "$work/RELEASE.md"
+bash scripts/test-updates.sh
 bash scripts/build.sh
 app="$output/间奏.app"
 "$app/Contents/MacOS/Interlude" --verify
