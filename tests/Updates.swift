@@ -2,14 +2,28 @@ import Foundation
 
 @main
 struct UpdateTests {
-    static func sample(tag: String = "v0.1.12", draft: Bool = false, preview: Bool = false, complete: Bool = true) -> ReleaseFeed.Result {
-        let assets = complete ? ["SHA256SUMS", "Interlude-0.1.12-Universal.dmg"] : ["SHA256SUMS"]
+    static func sample(tag: String = "v0.1.12", draft: Bool = false, preview: Bool = false,
+                       complete: Bool = true, state: String = "uploaded", size: Int = 96,
+                       status: Int = 200, headers: [String: String] = [:]) -> ReleaseFeed.Result {
+        var assets: [[String: Any]] = [["name": "SHA256SUMS", "state": "uploaded", "size": size]]
+        if complete { assets.append(["name": "Interlude-0.1.12-Universal.dmg", "state": state, "size": 1626988]) }
         let info: [String: Any] = ["tag_name": tag, "draft": draft, "prerelease": preview, "assets": assets]
-        return ReleaseFeed.parse(try! JSONSerialization.data(withJSONObject: info))
+        let response = HTTPURLResponse(url: ReleaseFeed.request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
+        return ReleaseFeed.result(data: try! JSONSerialization.data(withJSONObject: info), response: response)
     }
 
     @MainActor
     static func main() async {
+        let request = ReleaseFeed.request
+        precondition(request.url?.absoluteString == "https://api.github.com/repos/IdleGoethe/Interlude/releases/latest")
+        precondition(request.httpMethod == "GET" && request.httpBody == nil && !request.httpShouldHandleCookies)
+        precondition(request.value(forHTTPHeaderField: "Authorization") == nil && request.value(forHTTPHeaderField: "Cookie") == nil)
+        precondition(request.value(forHTTPHeaderField: "User-Agent") == "Interlude-macOS" && request.timeoutInterval == 20)
+        precondition(sample(status: 401) == .unavailable && sample(status: 403) == .unavailable && sample(status: 503) == .unavailable)
+        precondition(sample(status: 403, headers: ["X-RateLimit-Remaining": "0"]) == .rateLimited)
+        precondition(sample(status: 403, headers: ["Retry-After": "60"]) == .rateLimited && sample(status: 429) == .rateLimited)
+        precondition(sample(state: "starter") == .invalid && sample(size: 0) == .invalid)
+        print("PASS: anonymous GitHub request, HTTP errors, rate limits and incomplete uploads")
         precondition(ReleaseFeed.newer("0.1.10", than: "0.1.9"))
         precondition(ReleaseFeed.newer("1.0.0", than: "0.99.99"))
         precondition(!ReleaseFeed.newer("0.1.2", than: "0.1.2"))
@@ -27,15 +41,24 @@ struct UpdateTests {
         precondition(state.delay(at: 999) == 0 && state.delay(at: 1000) == 86400 && state.delay(at: 87400) == 0)
         state.record(.unavailable, at: 2000)
         precondition(state.delay(at: 2000) == 3600 && state.available == "0.1.12" && state.outcome == .unavailable)
-        state.record(.missingCLI, at: 3000)
-        precondition(state.outcome == .missingCLI && state.delay(at: 3000) == 86400)
+        state.record(.rateLimited, at: 3000)
+        precondition(state.outcome == .rateLimited && state.delay(at: 3000) == 3600 && state.downloadURL == state.releaseURL)
         state.record(.release("0.1.2"), at: 4000)
-        precondition(state.outcome == .current && state.releaseURL == nil)
+        precondition(state.outcome == .current && state.releaseURL == nil && state.downloadURL == nil)
+        state.record(.unavailable, at: 5000)
+        precondition(state.releaseURL == nil && state.downloadURL?.absoluteString == "https://github.com/IdleGoethe/Interlude/releases/latest")
         print("PASS: stable versions, complete assets, trusted URL, daily cadence, retry and cached release")
 
         let suite = "InterludeTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        let legacy = #"{"installed":"0.1.2","automatic":false,"available":"","checkedAt":123,"outcome":"missingCLI"}"#
+        defaults.set(Data(legacy.utf8), forKey: "InterludeUpdateState")
+        let migrated = UpdateChecker(version: "0.1.3", defaults: defaults) { .unavailable }
+        migrated.schedule()
+        precondition(!migrated.state.automatic && !migrated.checking && migrated.state.outcome == .idle)
+        defaults.removeObject(forKey: "InterludeUpdateState")
+        print("PASS: preserve opt-out when upgrading from 0.1.2 without GitHub CLI")
         let checker = UpdateChecker(version: "0.1.2", defaults: defaults) { .release("0.1.3") }
         var starts = 0
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -66,9 +89,9 @@ struct UpdateTests {
         print("PASS: startup check, deduplication, persistent switch, manual check while off, upgrade clears badge")
 
         if CommandLine.arguments.contains("--live") {
-            let result = await Task.detached { ReleaseFeed.fetch() }.value
+            let result = await ReleaseFeed.fetch()
             guard case .release(let version) = result else { print("Live GitHub check failed: \(result)"); exit(1) }
-            print("PASS: GitHub latest stable release v\(version)")
+            print("PASS: anonymous GitHub latest stable release v\(version)")
         }
     }
 }

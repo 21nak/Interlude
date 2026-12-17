@@ -635,7 +635,7 @@ scenario('后台检查只显示新版标记，不打断专注、不自动下载�
   await page.reload()
   const before=await inspect(()=>[deadline,prefs.reminders[0].due])
   await click('settings');await page.fill('#minutes','37')
-  await inspect(()=>setUpdateState({installed:'0.1.2',available:'0.1.10',automatic:true,checking:false,checkedAt:Date.now(),outcome:'available'}))
+  await inspect(()=>setUpdateState({installed:'0.1.3',available:'0.1.10',automatic:true,checking:false,checkedAt:Date.now(),outcome:'available'}))
   assert.equal(await page.inputValue('#minutes'),'37')
   assert.equal(await inspect(()=>events.some(event=>event.command==='openRelease')),false)
   await click('close');await inspect(()=>home())
@@ -655,15 +655,24 @@ scenario('后台检查只显示新版标记，不打断专注、不自动下载�
   assert.equal(await page.locator('#updateBadge').count(),0)
   assert.deepEqual(await inspect(()=>[deadline,prefs.reminders[0].due]),before)
 })
-scenario('软件更新仅原生版可用，无权限和网络失败不误报最新版，训练中不弹窗',async({page,click,inspect})=>{
+scenario('匿名检查失败或限流不误报最新版，允许手动打开发布页，训练中不弹窗',async({page,click,inspect})=>{
   await click('help');assert.equal(await page.locator('[data-act=updates]').count(),0)
-  await page.addInitScript(()=>window.webkit={messageHandlers:{interlude:{postMessage:()=>{}}}})
+  await page.addInitScript(()=>{
+    window.events=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:data=>events.push(data)}}}
+  })
   await page.reload();await click('help');await click('updates')
-  for (const outcome of ['missingCLI','invalid','unavailable']) {
-    await page.evaluate(value=>setUpdateState({installed:'0.1.2',available:'',automatic:true,checking:false,checkedAt:Date.now(),outcome:value}),outcome)
-    assert.doesNotMatch(await page.locator('#updateStatus').innerText(),/最新版本|正在读取/)
+  for (const outcome of ['rateLimited','invalid','unavailable']) {
+    await page.evaluate(value=>setUpdateState({installed:'0.1.3',available:'',automatic:true,checking:false,checkedAt:Date.now(),outcome:value}),outcome)
+    assert.doesNotMatch(await page.locator('dialog').innerText(),/最新版本|正在读取|GitHub CLI|私有仓库/)
+    assert.match(await page.locator('#updateStatus').innerText(),/限制检查频率|不完整|无法连接/)
+    assert.equal(await page.locator('#openRelease').innerText(),'打开发布页')
+    assert.equal(await page.locator('#updateBadge').count(),0)
+    assert.equal(await inspect(()=>events.some(event=>event.command==='openRelease')),false)
     assert.equal(await inspect(()=>modal.scrollHeight<=modal.clientHeight && modal.querySelector('.sheet').scrollHeight<=modal.querySelector('.sheet').clientHeight),true)
   }
+  await click('openRelease')
+  assert.deepEqual(await inspect(()=>events.at(-1)),{command:'openRelease'})
   await page.keyboard.press('Escape');await click('eye')
   assert.deepEqual(await inspect(()=>{
     setUpdateState({...updateState,outcome:'available',available:'1.0.0'});showUpdates()

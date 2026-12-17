@@ -224,7 +224,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     }
 
     @objc private func openRelease() {
-        guard !locked, !verifying, let url = updates.state.releaseURL else { return }
+        guard !locked, !verifying, let url = updates.state.downloadURL else { return }
         NSWorkspace.shared.open(url)
     }
 

@@ -329,8 +329,8 @@ function renderUpdates() {
   if (!byId('automaticChecks')) return
   const messages={
     idle:'尚未检查更新',current:'已是最新版本',available:`发现新版本 ${available}`,
-    missingCLI:'未找到 GitHub CLI，请安装并登录后重试。',
-    unavailable:'无法连接更新源，请检查网络和 GitHub CLI 登录状态。',
+    rateLimited:'GitHub 暂时限制检查频率，请稍后再试。',
+    unavailable:'暂时无法连接 GitHub，请检查网络后重试。',
     invalid:'发布信息或安装包不完整，请稍后重试。'
   }
   byId('installedVersion').textContent=installed
@@ -338,10 +338,11 @@ function renderUpdates() {
   byId('lastCheck').textContent=checkedAt?new Date(checkedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'尚未检查'
   byId('updateStatus').textContent=checking?'正在检查更新…':messages[outcome]
   byId('checkUpdates').disabled=checking
-  byId('checkUpdates').classList.toggle('save',!available)
+  const showRelease=!!available || ['rateLimited','unavailable','invalid'].includes(outcome)
+  byId('checkUpdates').classList.toggle('save',!showRelease)
   byId('checkUpdates').textContent=checking?'检查中…':'检查更新'
-  byId('openRelease').hidden=!available
-  byId('openRelease').textContent=`查看 ${available}`
+  byId('openRelease').hidden=!showRelease
+  byId('openRelease').textContent=available?`查看 ${available}`:'打开发布页'
 }
 function showUpdates() {
   if (!bridge || session) return
@@ -351,7 +352,7 @@ function showUpdates() {
     <div class="group"><label class="row">自动检查更新<input type="checkbox" role="switch" id="automaticChecks"></label>
     <div class="row"><span>上次检查</span><span id="lastCheck" class="dim"></span></div></div>
     <p class="hint">每天检查一次正式版。发现新版时只在面板和菜单中提示，不会自动下载或安装。</p>
-    <p class="hint">应用内检查需登录 GitHub CLI。也可直接从 GitHub 发布页下载，无需登录。</p></div>
+    <p class="hint">直接查询 GitHub 公开发布信息，无需登录，不会上传你的设置和训练记录。</p></div>
     <div class="actions"><button data-act="close">关闭</button><button id="checkUpdates" data-act="checkUpdates">检查更新</button><button class="save" id="openRelease" data-act="openRelease" hidden></button></div>`)
   byId('automaticChecks').onchange=event=>send('setAutomaticChecks',{enabled:event.target.checked})
   renderUpdates()
@@ -1245,7 +1246,7 @@ function act(action,control) {
   else if (action==='help') help()
   else if (action==='updates') showUpdates()
   else if (action==='checkUpdates' && !updateState?.checking) send('checkUpdates')
-  else if (action==='openRelease' && updateState?.available) send('openRelease')
+  else if (action==='openRelease' && updateState) send('openRelease')
   else if (action==='listen' && byId('sound').checked) ringTrainingBell()
   else if (action.startsWith('tab')) selectTab(action)
   else if (action.startsWith('preset') || action.startsWith('restPreset')) {

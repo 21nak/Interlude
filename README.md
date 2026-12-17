@@ -82,12 +82,14 @@
 
 ## 检查更新
 
+从 `0.1.3` 起，检查更新**无需登录 GitHub，也无需安装 GitHub CLI**。如果旧版提示需要登录，直接从[最新发布页](https://github.com/IdleGoethe/Interlude/releases/latest)手动升级一次即可。
+
 间奏默认在首次启动时检查 GitHub 正式版，此后每 24 小时检查一次。关闭应用时不检查，下次启动或从睡眠唤醒时会检查是否到期。只提示新版，不自动下载、安装或重启。
 
 - **现在检查**：右键菜单栏心电波图标 →「检查更新…」。也可打开面板右上角的「?」→「软件更新」，查看版本、上次检查时间和结果。
 - **发现新版**：面板标题旁会出现「有新版」，点击后可前往该版本的 GitHub 发布页。没有弹窗或声音，不影响专注、休息或会议。
 - **关闭自动检查**：在右键菜单或「软件更新」中关闭「自动检查更新」。关闭后仍可手动检查。
-- **检查失败**：`0.1.2` 的应用内检查需要本机已登录的 GitHub CLI。此版本面板中的「私有仓库」提示已过时，不需要申请仓库权限。没有 GitHub CLI 时，直接打开[最新发布页](https://github.com/IdleGoethe/Interlude/releases/latest)查看版本或下载安装包即可。网络错误或发布文件不完整时，自动检查会在一小时后重试。
+- **检查失败**：网络异常、GitHub 限流或附件未上传完整时，面板会提示原因，不会误报已是最新版。可点击「打开发布页」自行查看；如果之前已发现新版，仍会保留该版本的入口。开启自动检查时，一小时后重试。
 
 <details><summary>查看软件更新面板</summary>
 <p><img src="docs/images/updates.png" width="356" alt="软件更新面板：当前版本、自动检查开关、上次检查时间和手动检查"></p>
@@ -99,7 +101,7 @@
 
 间奏在本机运行，无需注册。偏好、提醒和训练记录存放在本机。离席检测只使用距离上次输入的时间；会议判断不录音、不截屏，不依赖窗口标题、聊天内容或日历授权。
 
-检查更新仅通过 GitHub CLI 查询 `IdleGoethe/Interlude` 的最新正式发布信息。间奏不读取或保存 GitHub 令牌，不上传提醒、训练记录或会议状态。没有 GitHub CLI 也可正常使用计时和训练。
+检查更新通过 HTTPS 匿名查询 `api.github.com/repos/IdleGoethe/Interlude/releases/latest`，不使用 GitHub 令牌或浏览器登录信息，不上传设置、提醒、训练记录或会议状态。关闭自动检查后，仅在手动检查时查询。
 
 ## 从源码运行
 
@@ -123,7 +125,7 @@ dist/间奏.app/Contents/MacOS/Interlude --verify
 open dist/间奏.app
 ```
 
-`npm test` 离线验证界面、计时、节拍、提醒、本地存储与版本判断。`--verify` 使用临时数据检查原生菜单栏、WebKit 通信和模拟多屏、会议状态，不会注册登录项或联网。`bash scripts/test-updates.sh --live` 另行验证当前 GitHub CLI 能否读取线上版本。`npm run release` 生成通用安装包、校验文件和当版发布说明，不会自动上传。详见[发布流程](docs/RELEASING.md)。
+`npm test` 离线验证界面、计时、节拍、提醒、本地存储与版本判断。`--verify` 使用临时数据检查原生菜单栏、WebKit 通信和模拟多屏、会议状态，不会注册登录项或联网。`bash scripts/test-updates.sh --live` 另行验证匿名检查能否读取线上版本。`npm run release` 生成通用安装包、校验文件和当版发布说明，不会自动上传。详见[发布流程](docs/RELEASING.md)。
 
 ## 开源协议
 

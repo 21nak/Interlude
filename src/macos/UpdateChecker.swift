@@ -6,14 +6,20 @@ enum ReleaseFeed {
 
     enum Result: Equatable, Sendable {
         case release(String)
-        case missingCLI, unavailable, invalid
+        case rateLimited, unavailable, invalid
     }
 
     private struct Release: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let state: String
+            let size: Int
+        }
+
         let tag_name: String
         let draft: Bool
         let prerelease: Bool
-        let assets: [String]
+        let assets: [Asset]
     }
 
     static func components(_ version: String) -> [Int]? {
@@ -36,39 +42,59 @@ enum ReleaseFeed {
         guard let info = try? JSONDecoder().decode(Release.self, from: data),
               !info.draft, !info.prerelease, info.tag_name.hasPrefix("v") else { return .invalid }
         let version = String(info.tag_name.dropFirst())
-        guard components(version) != nil, info.assets.contains("Interlude-\(version)-Universal.dmg"),
-              info.assets.contains("SHA256SUMS") else { return .invalid }
+        let uploaded = info.assets.filter { $0.state == "uploaded" && $0.size > 0 }.map(\.name)
+        guard components(version) != nil, uploaded.contains("Interlude-\(version)-Universal.dmg"),
+              uploaded.contains("SHA256SUMS") else { return .invalid }
         return .release(version)
     }
 
-    static func fetch() -> Result {
-        let locations = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
-        guard let executable = locations.first(where: FileManager.default.isExecutableFile(atPath:)) else { return .missingCLI }
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["api", "--hostname", "github.com", "repos/\(repository)/releases/latest",
-                             "--jq", "{tag_name,draft,prerelease,assets:[.assets[]|select(.state==\"uploaded\")|.name]}"]
-        var environment = ProcessInfo.processInfo.environment
-        environment["GH_PROMPT_DISABLED"] = "1"
-        environment["GH_NO_UPDATE_NOTIFIER"] = "1"
-        process.environment = environment
-        process.standardInput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        process.standardOutput = output
-        do { try process.run() } catch { return .unavailable }
-        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20, execute: timeout)
-        defer { timeout.cancel() }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return .unavailable }
+    static var request: URLRequest {
+        let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Interlude-macOS", forHTTPHeaderField: "User-Agent")
+        request.httpShouldHandleCookies = false
+        return request
+    }
+
+    static func result(data: Data, response: URLResponse) -> Result {
+        guard let http = response as? HTTPURLResponse, http.url == request.url else { return .unavailable }
+        if http.statusCode == 429 || (http.statusCode == 403 &&
+            (http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0" || http.value(forHTTPHeaderField: "Retry-After") != nil)) {
+            return .rateLimited
+        }
+        guard http.statusCode == 200 else { return .unavailable }
         return parse(data)
+    }
+
+    static func fetch() async -> Result {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCredentialStorage = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (data, response) = try await session.data(for: request)
+            return result(data: data, response: response)
+        } catch {
+            return .unavailable
+        }
     }
 }
 
 struct UpdateState: Codable {
-    enum Outcome: String, Codable { case idle, current, available, missingCLI, unavailable, invalid }
+    enum Outcome: String, Codable {
+        case idle, current, available, rateLimited, unavailable, invalid
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = Outcome(rawValue: value) ?? .idle
+        }
+
+        var failed: Bool { self == .rateLimited || self == .unavailable || self == .invalid }
+    }
     let installed: String
     var automatic = true
     var available = ""
@@ -80,10 +106,13 @@ struct UpdateState: Codable {
         return ReleaseFeed.releases.appendingPathComponent("tag/v\(available)")
     }
 
+    var downloadURL: URL? {
+        releaseURL ?? (outcome.failed ? ReleaseFeed.releases.appendingPathComponent("latest") : nil)
+    }
+
     func delay(at now: TimeInterval) -> TimeInterval {
         guard checkedAt > 0, now >= checkedAt else { return 0 }
-        let retry = outcome == .unavailable || outcome == .invalid
-        return max(0, checkedAt + (retry ? 3600 : 86400) - now)
+        return max(0, checkedAt + (outcome.failed ? 3600 : 86400) - now)
     }
 
     mutating func record(_ result: ReleaseFeed.Result, at now: TimeInterval) {
@@ -92,7 +121,7 @@ struct UpdateState: Codable {
         case .release(let version):
             available = ReleaseFeed.newer(version, than: installed) ? version : ""
             outcome = available.isEmpty ? .current : .available
-        case .missingCLI: outcome = .missingCLI
+        case .rateLimited: outcome = .rateLimited
         case .unavailable: outcome = .unavailable
         case .invalid: outcome = .invalid
         }
@@ -102,14 +131,14 @@ struct UpdateState: Codable {
 @MainActor
 final class UpdateChecker: NSObject {
     private let defaults: UserDefaults
-    private let fetch: @Sendable () -> ReleaseFeed.Result
+    private let fetch: @Sendable () async -> ReleaseFeed.Result
     private let key = "InterludeUpdateState"
     private var timer: Timer?
     private(set) var state: UpdateState
     private(set) var checking = false
     var didChange: (() -> Void)?
 
-    init(version: String, defaults: UserDefaults = .standard, fetch: @escaping @Sendable () -> ReleaseFeed.Result = { ReleaseFeed.fetch() }) {
+    init(version: String, defaults: UserDefaults = .standard, fetch: @escaping @Sendable () async -> ReleaseFeed.Result = { await ReleaseFeed.fetch() }) {
         self.defaults = defaults
         self.fetch = fetch
         let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(UpdateState.self, from: $0) }
@@ -149,7 +178,7 @@ final class UpdateChecker: NSObject {
         checking = true
         didChange?()
         Task {
-            let result = await Task.detached(priority: .utility, operation: fetch).value
+            let result = await fetch()
             state.record(result, at: Date().timeIntervalSince1970)
             checking = false
             persist()
