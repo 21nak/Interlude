@@ -1,0 +1,920 @@
+import AppKit
+import AVFoundation
+import ServiceManagement
+import WebKit
+
+private extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+}
+
+final class Curtain: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+final class Player: WKWebView {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           let key = event.charactersIgnoringModifiers,
+           let action = ["x": "cut:", "c": "copy:", "v": "paste:", "a": "selectAll:", "z": "undo:"][key],
+           NSApp.sendAction(NSSelectorFromString(action), to: nil, from: self) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        menu.removeAllItems()
+    }
+}
+
+@main
+@MainActor
+final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    private let verifying = CommandLine.arguments.contains("--verify")
+    private var backgroundLaunch = CommandLine.arguments.contains("--background")
+    private var status: NSStatusItem?
+    private var main: NSWindow!
+    private let panel = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 356, height: 468))
+    private let meetingMonitor = MeetingMonitor()
+    private var detectMeetings = true
+    private var idleMinutes = 5
+    private var pauseReason = PauseReason.none
+    private var meetingName = ""
+    private var manualHold = false
+    private var resumeAt: Double = 0
+    private var reminderAt: Double = 0
+    private var reminderExpiry = Date.distantPast
+    private let reminder = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 88), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    private let reminderTitle = NSTextField(wrappingLabelWithString: "")
+    private let reminderDetail = NSTextField(labelWithString: "")
+    private let reminderPulse = ReminderPulse(frame: NSRect(x: 0, y: 0, width: 344, height: 33))
+    private let reminderBell = NSImageView()
+    private let reminderDismiss = NSButton()
+    private lazy var chime: AVAudioPlayer? = {
+        guard let url = Bundle.main.url(forResource: "Chime", withExtension: "wav") else { return nil }
+        return try? AVAudioPlayer(contentsOf: url)
+    }()
+    private var sleeping = false
+    private var mirroring = false
+    private var outside = false
+    private var player: Player!
+    private var curtains: [NSWindow] = []
+    private var secondary: [NSTextField] = []
+    private var trainingDisplay: CGDirectDisplayID?
+    private var priorApp: NSRunningApplication?
+    private var restoreWindow = false
+    private var deadline: Double = 0
+    private var lastText = ""
+    private var locked = false
+    private var started = false
+    private var lastPulse = Date()
+    private var lastCall = Date.distantPast
+    private var paused = false
+    private var previewStep = 0
+    private let toast = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 78), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    private let notice = NSTextField(labelWithString: "")
+    private let noticeDetail = NSTextField(labelWithString: "")
+    private var noticeSeconds = 15
+    private let snoozeButton = NSButton()
+    private let green = NSColor(srgbRed: 19/255, green: 23/255, blue: 37/255, alpha: 1)
+    private var entry: URL { Bundle.main.url(forResource: "index", withExtension: "html")! }
+
+    static func main() {
+        let application = NSApplication.shared
+        let delegate = Interlude()
+        application.setActivationPolicy(.accessory)
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        backgroundLaunch = backgroundLaunch || Self.isLoginLaunch(event)
+        let configuration = WKWebViewConfiguration()
+        configuration.mediaTypesRequiringUserActionForPlayback = []
+        if verifying { configuration.websiteDataStore = .nonPersistent() }
+        configuration.userContentController.add(self, name: "interlude")
+        player = Player(frame: panel.bounds, configuration: configuration)
+        player.underPageBackgroundColor = .clear
+        player.setValue(false, forKey: "drawsBackground")
+        player.navigationDelegate = self
+        player.autoresizingMask = [.width, .height]
+        main = Curtain(contentRect: player.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        main.title = "间奏"
+        main.isReleasedWhenClosed = false
+        main.backgroundColor = .clear
+        main.isOpaque = false
+        main.level = .floating
+        main.hasShadow = true
+        panel.material = .popover
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.state = .active
+        panel.wantsLayer = true
+        panel.layer?.cornerRadius = 19
+        panel.layer?.masksToBounds = true
+        main.contentView = panel
+        panel.addSubview(player)
+        main.center()
+        main.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        configureNotice()
+        configureReminder()
+        if !verifying {
+            let iconName = "InterludeIcon"
+            UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position \(iconName)": 190.0])
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            status = item
+            item.autosaveName = iconName
+            item.isVisible = true
+            if let button = item.button { configureMenuButton(button) }
+            if let path = ProcessInfo.processInfo.environment["INTERLUDE_MENU_PNG"] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.inspectMenuButton(at: path) }
+            }
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(rest), name: NSWorkspace.willSleepNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(rest), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wake), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.modifierFlags.contains(.command) {
+                if event.keyCode == 12 { self.quit(); return nil }
+                if event.keyCode == 13 && !self.locked { self.hidePanel(); return nil }
+            }
+            if self.locked && event.keyCode == 53 { self.skip(); return nil }
+            return event
+        }
+        let timer = Timer(timeInterval: 0.25, target: self, selector: #selector(update), userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .common)
+        player.loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent())
+        if verifying {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { fatalError("Verification timed out") }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMain()
+        return true
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        if !locked { hidePanel() }
+    }
+
+    private func hidePanel() {
+        main?.orderOut(nil)
+        player?.evaluateJavaScript("if(typeof closePanel==='function')closePanel()")
+    }
+
+    @objc private func showMain() {
+        guard !verifying else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if locked { curtains.first?.makeKeyAndOrderFront(nil); return }
+        syncLoginItem()
+        position(main)
+        main.makeKeyAndOrderFront(nil)
+    }
+
+    private func position(_ window: NSWindow) {
+        if let anchor = status?.button?.window, let bounds = anchor.screen?.visibleFrame {
+            let origin = min(bounds.maxX - window.frame.width - 8, max(bounds.minX + 8, anchor.frame.midX - window.frame.width/2))
+            window.setFrameTopLeftPoint(NSPoint(x: origin, y: bounds.maxY-3))
+        } else {
+            window.center()
+        }
+    }
+
+    private func configureMenuButton(_ button: NSButton) {
+        let icon = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "间奏")
+        button.title = ""
+        button.image = icon?.withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel("间奏")
+        button.toolTip = statusHint
+        button.target = self
+        button.action = #selector(menuClick)
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    }
+
+    private var statusHint: String {
+        ["间奏", lastText, "点按打开，右键显示菜单"].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem ||
+            event.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
+    }
+
+    private static func loginState(_ status: SMAppService.Status) -> String {
+        switch status {
+        case .enabled: return "on"
+        case .requiresApproval: return "approval"
+        default: return "off"
+        }
+    }
+
+    private func syncLoginItem() {
+        let state = Self.loginState(SMAppService.mainApp.status)
+        player.evaluateJavaScript("updateLoginItem('\(state)')")
+    }
+
+    private func setLoginItem(_ enabled: Bool) {
+        guard !verifying && !locked else { return }
+        let service = SMAppService.mainApp
+        defer { syncLoginItem() }
+        do {
+            if enabled {
+                if service.status != .enabled && service.status != .requiresApproval { try service.register() }
+                if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            } else if service.status == .enabled || service.status == .requiresApproval {
+                try service.unregister()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "未能更新开机自启"
+            alert.informativeText = "请在系统设置的「登录项与扩展」中检查间奏。\n\(error.localizedDescription)"
+            alert.addButton(withTitle: "打开登录项")
+            alert.addButton(withTitle: "关闭")
+            if alert.runModal() == .alertFirstButtonReturn { SMAppService.openSystemSettingsLoginItems() }
+        }
+    }
+
+    @objc private func toggleLoginItem() {
+        setLoginItem(SMAppService.mainApp.status != .enabled)
+    }
+
+    @objc private func removeLoginItem() { setLoginItem(false) }
+
+    @objc private func menuClick() {
+        if pauseReason == .idle { update() }
+        guard NSApp.currentEvent?.type == .rightMouseUp, let status else {
+            if locked { showMain(); return }
+            if main.isVisible { hidePanel() } else { showMain() }
+            return
+        }
+        let menu = NSMenu()
+        func add(_ label: String, _ selector: Selector) {
+            let action = menu.addItem(withTitle: label, action: selector, keyEquivalent: "")
+            action.target = self
+        }
+        menu.addItem(withTitle: "间奏 · Interlude \(version)", action: nil, keyEquivalent: "")
+        add("打开间奏", #selector(showMain))
+        if locked { add("提前结束", #selector(skip)) }
+        else {
+            if pauseReason == .none && !mirroring {
+                add("立即休息", #selector(start))
+                if !outside { add(manualHold ? "继续专注" : "暂停专注", #selector(hold)) }
+            } else {
+                menu.addItem(withTitle: lastText, action: nil, keyEquivalent: "")
+            }
+            menu.addItem(.separator())
+            let login = SMAppService.mainApp.status
+            add(login == .requiresApproval ? "开机自启（待批准）…" : "开机自启", #selector(toggleLoginItem))
+            menu.items.last?.state = login == .enabled ? .on : .off
+            if login == .requiresApproval { add("移除待批准的登录项", #selector(removeLoginItem)) }
+        }
+        menu.addItem(.separator())
+        add("退出间奏", #selector(quit))
+        status.menu = menu
+        status.button?.performClick(nil)
+        status.menu = nil
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func start() { player.evaluateJavaScript("act('start')") }
+    @objc private func hold() { player.evaluateJavaScript("act('hold')") }
+    @objc private func later() { player.evaluateJavaScript("act('later')") }
+    @objc private func skip() {
+        guard locked else { return }
+        uncover()
+        player.evaluateJavaScript("act('skip')")
+    }
+    @objc private func rest() {
+        guard !sleeping else { return }
+        sleeping = true
+        meetingMonitor.reset()
+        setActivity(.sleep)
+    }
+    @objc private func wake() {
+        guard sleeping else { return }
+        sleeping = false
+        update()
+    }
+
+    private func setActivity(_ reason: PauseReason) {
+        let appName = reason == .meeting ? meetingMonitor.appName : ""
+        guard started, reason != pauseReason || meetingName != appName else { return }
+        pauseReason = reason
+        meetingName = appName
+        let timestamp = Int(Date().timeIntervalSince1970 * 1000)
+        deadline = 0
+        reminderAt = 0
+        toast.orderOut(nil)
+        dismissReminder()
+        if locked { uncover() }
+        player.evaluateJavaScript("setActivity('\(reason.rawValue)',\(timestamp),'\(appName)')")
+    }
+
+    private func configureNotice() {
+        toast.isOpaque = false
+        toast.backgroundColor = .clear
+        toast.level = .floating
+        toast.hidesOnDeactivate = false
+        toast.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let view = toast.contentView!
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 18
+        view.layer?.backgroundColor = green.cgColor
+        notice.frame = NSRect(x: 19, y: 39, width: 220, height: 22)
+        notice.font = .systemFont(ofSize: 15, weight: .semibold)
+        notice.textColor = .white
+        view.addSubview(notice)
+        noticeDetail.frame = NSRect(x: 19, y: 14, width: 200, height: 20)
+        noticeDetail.textColor = .white.withAlphaComponent(0.78)
+        view.addSubview(noticeDetail)
+        snoozeButton.target = self
+        snoozeButton.action = #selector(later)
+        snoozeButton.bezelStyle = .rounded
+        snoozeButton.frame = NSRect(x: 218, y: 19, width: 112, height: 38)
+        view.addSubview(snoozeButton)
+    }
+
+    private var screen: NSScreen? {
+        NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+    }
+
+    private func configureReminder() {
+        reminder.isOpaque = false
+        reminder.backgroundColor = .clear
+        reminder.level = .floating
+        reminder.hidesOnDeactivate = false
+        reminder.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let view = reminder.contentView!
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 18
+        view.layer?.backgroundColor = NSColor(srgbRed: 0.11, green: 0.14, blue: 0.21, alpha: 0.98).cgColor
+        view.layer?.borderWidth = 1
+        view.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+        view.addSubview(reminderPulse)
+        let bell = reminderBell
+        bell.image = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: "提醒")
+        bell.symbolConfiguration = .init(pointSize: 16, weight: .medium)
+        bell.contentTintColor = NSColor(srgbRed: 0.55, green: 0.8, blue: 1, alpha: 1)
+        bell.wantsLayer = true
+        bell.layer?.cornerRadius = 11
+        bell.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.19).cgColor
+        view.addSubview(bell)
+        reminderTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        reminderTitle.textColor = .white
+        reminderTitle.maximumNumberOfLines = 2
+        reminderTitle.lineBreakMode = .byCharWrapping
+        view.addSubview(reminderTitle)
+        reminderDetail.font = .systemFont(ofSize: 12)
+        reminderDetail.textColor = .white.withAlphaComponent(0.7)
+        view.addSubview(reminderDetail)
+        reminderDismiss.title = "知道了"
+        reminderDismiss.target = self
+        reminderDismiss.action = #selector(dismissReminder)
+        reminderDismiss.bezelStyle = .rounded
+        reminderDismiss.appearance = NSAppearance(named: .darkAqua)
+        view.addSubview(reminderDismiss)
+    }
+
+    @objc private func dismissReminder() {
+        reminderPulse.stop()
+        chime?.stop()
+        reminder.orderOut(nil)
+    }
+
+    private func showReminder(_ data: [String: Any]) {
+        guard let text = data["text"] as? String, !text.isEmpty, let minutes = data["minutes"] as? Int,
+              !locked, !mirroring, !sleeping, !toast.isVisible, let frame = screen?.visibleFrame else { return }
+        let preview = data["preview"] as? Bool == true
+        guard preview || (pauseReason == .none && !outside && reminderAt > 0) else { return }
+        reminderTitle.stringValue = String(text.prefix(24))
+        reminderTitle.preferredMaxLayoutWidth = 188
+        let height = min(42, ceil(reminderTitle.fittingSize.height))
+        let bottom = 33.0
+        let panelHeight = max(88, bottom + 22 + height + 11)
+        reminder.setContentSize(NSSize(width: 344, height: panelHeight))
+        let center = bottom + round((height + 22) / 2)
+        reminderBell.frame = NSRect(x: 16, y: center - 18, width: 36, height: 36)
+        reminderDismiss.frame = NSRect(x: 252, y: center - 18, width: 82, height: 36)
+        reminderTitle.frame = NSRect(x: 63, y: bottom + 22, width: 188, height: height)
+        reminderDetail.frame = NSRect(x: 63, y: bottom, width: 190, height: 17)
+        reminderDetail.stringValue = "间奏\(preview ? "预览" : "") · 每 \(minutes) 分钟"
+        var origin = NSPoint(x: frame.maxX - 364, y: frame.maxY - 16)
+        if main.isVisible && main.frame.intersects(NSRect(x: origin.x, y: origin.y - panelHeight, width: 344, height: panelHeight)) {
+            origin.y = max(frame.minY + panelHeight, main.frame.minY - 10)
+        }
+        reminder.setFrameTopLeftPoint(origin)
+        reminderExpiry = Date().addingTimeInterval(preview ? 4 : 12)
+        if !verifying { reminder.orderFrontRegardless() }
+        reminderPulse.start(reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let volume = min(100, max(0, data["volume"] as? Int ?? 0))
+        chime?.stop()
+        if volume > 0, let chime {
+            chime.currentTime = 0
+            chime.volume = verifying ? 0 : Float(volume) / 100
+            if !chime.play() { NSLog("Interlude could not play the reminder chime") }
+        }
+    }
+
+    private func display(_ label: String) {
+        guard label != lastText else { return }
+        lastText = label
+        status?.button?.toolTip = statusHint
+    }
+
+    @objc private func update() {
+        if sleeping { return }
+        if reminder.isVisible && Date() >= reminderExpiry { dismissReminder() }
+        if !verifying && started {
+            guard let meeting = detectMeetings ? meetingMonitor.meetingActive() : false else { return }
+            let inactive = idleMinutes > 0 && !locked ? PauseReason.inactiveSeconds : 0
+            let reason = PauseReason.current(meeting: meeting, idleMinutes: idleMinutes, inactiveSeconds: inactive, training: locked)
+            if reason != .none { setActivity(reason) }
+            let mirrored = CGDisplayIsInMirrorSet(CGMainDisplayID()) != 0 || NSScreen.screens.contains { monitor in
+                guard let identifier = monitor.displayID else { return false }
+                return CGDisplayIsInMirrorSet(identifier) != 0
+            }
+            if mirroring != mirrored {
+                mirroring = mirrored
+                dismissReminder()
+                if mirrored && locked { skip() }
+                player.evaluateJavaScript("projecting(\(mirrored))")
+            }
+            if mirrored && !locked { display("投屏中"); toast.orderOut(nil); return }
+            if reason == .none { setActivity(.none) }
+        }
+        if locked {
+            if !paused && Date().timeIntervalSince(lastPulse) > 8 { skip() }
+            return
+        }
+        guard started else { return }
+        if resumeAt > 0 && Date().timeIntervalSince1970 * 1000 >= resumeAt {
+            resumeAt = 0
+            player.evaluateJavaScript("tick(true)")
+        }
+        if outside {
+            toast.orderOut(nil)
+            display("下班")
+            if Date().timeIntervalSince(lastCall) > 10 {
+                lastCall = Date()
+                player.evaluateJavaScript("tick(true)")
+            }
+            return
+        }
+        if pauseReason != .none {
+            display(pauseReason == .meeting ? "\(meetingName)会议中 · 计时已暂停" : "离席中 · 计时已暂停")
+            return
+        }
+        let seconds = max(0, Int(ceil(deadline/1000 - Date().timeIntervalSince1970)))
+        display(deadline == 0 ? "暂停" : String(format: "%02d:%02d", seconds/60, seconds%60))
+        if seconds > 0 && seconds <= noticeSeconds, let frame = screen?.visibleFrame {
+            notice.stringValue = "还有 \(seconds) 秒，给自己一段间奏"
+            if !toast.isVisible && !verifying {
+                toast.setFrameTopLeftPoint(NSPoint(x: frame.maxX-364, y: frame.maxY-16))
+                toast.alphaValue = 0
+                toast.orderFrontRegardless()
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.22
+                    toast.animator().alphaValue = 1
+                }
+            }
+        } else { toast.orderOut(nil) }
+        let reminderDue = reminderAt > 0 && Date().timeIntervalSince1970 * 1000 >= reminderAt && (deadline == 0 || seconds > noticeSeconds + 12)
+        if (reminderDue || (deadline > 0 && seconds == 0)) && Date().timeIntervalSince(lastCall) > 1 {
+            lastCall = Date()
+            player.evaluateJavaScript("tick(true)")
+        }
+    }
+
+    private func cover() {
+        guard !locked else { return }
+        guard pauseReason == .none && !sleeping && !mirroring else {
+            player.evaluateJavaScript("if(session)finish('skip')")
+            return
+        }
+        locked = true
+        paused = false
+        deadline = 0
+        lastPulse = Date()
+        toast.orderOut(nil)
+        dismissReminder()
+        priorApp = NSWorkspace.shared.frontmostApplication
+        restoreWindow = main.isVisible && !main.isMiniaturized && NSApp.isActive
+        main.orderOut(nil)
+        player.removeFromSuperview()
+        layoutCurtains(on: NSScreen.screens)
+    }
+
+    private func layoutCurtains(on monitors: [NSScreen]) {
+        let entering = curtains.isEmpty
+        let current = trainingDisplay.flatMap { identifier in monitors.first { $0.displayID == identifier } }
+        let mouse = NSEvent.mouseLocation
+        guard let primary = current ?? monitors.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? monitors.first else {
+            if entering { skip() }
+            return
+        }
+        trainingDisplay = primary.displayID
+        let screens = [primary] + monitors.filter { $0 !== primary }
+        for (index, monitor) in screens.enumerated() {
+            if index < curtains.count {
+                let window = curtains[index]
+                if window.frame != monitor.frame {
+                    window.setFrame(monitor.frame, display: false)
+                }
+                continue
+            }
+            let window = Curtain(contentRect: monitor.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.backgroundColor = green
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            window.setFrame(monitor.frame, display: false)
+            window.hasShadow = false
+            if index == 0 {
+                window.contentView = player
+                player.frame = NSRect(origin: .zero, size: monitor.frame.size)
+            } else {
+                let label = NSTextField(labelWithString: "间奏 · 休息中")
+                label.font = .monospacedDigitSystemFont(ofSize: 26, weight: .medium)
+                label.textColor = .white.withAlphaComponent(0.75)
+                label.alignment = .center
+                label.frame = NSRect(x: 0, y: monitor.frame.height/2-18, width: monitor.frame.width, height: 40)
+                label.autoresizingMask = [.width, .minYMargin, .maxYMargin]
+                window.contentView?.addSubview(label)
+                secondary.append(label)
+            }
+            curtains.append(window)
+            if !verifying && entering {
+                window.alphaValue = 0
+                window.orderFrontRegardless()
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.48
+                    window.animator().alphaValue = 1
+                }
+            } else if !verifying {
+                window.orderFrontRegardless()
+            }
+        }
+        while curtains.count > screens.count {
+            curtains.removeLast().orderOut(nil)
+            secondary.removeLast()
+        }
+        if !verifying && entering {
+            NSApp.activate(ignoringOtherApps: true)
+            curtains.first?.makeKeyAndOrderFront(nil)
+            curtains.first?.makeFirstResponder(player)
+        }
+    }
+
+    private func clearCurtains() {
+        trainingDisplay = nil
+        curtains.first?.contentView = nil
+        curtains.forEach { $0.orderOut(nil) }
+        curtains.removeAll()
+        secondary.removeAll()
+    }
+
+    @objc private func screensChanged() {
+        update()
+        guard locked else { return }
+        layoutCurtains(on: NSScreen.screens)
+    }
+
+    private func uncover() {
+        guard locked else { return }
+        locked = false
+        clearCurtains()
+        player.frame = panel.bounds
+        panel.addSubview(player)
+        if !verifying && pauseReason == .none {
+            if restoreWindow { showMain() }
+            else if NSApp.isActive && priorApp?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                priorApp?.activate(options: [])
+            }
+        }
+        priorApp = nil
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let data = message.body as? [String: Any], let command = data["command"] as? String else { return }
+        switch command {
+        case "schedule":
+            let firstLaunch = !started
+            started = true
+            let detect = data["detectMeetings"] as? Bool ?? true
+            if detect != detectMeetings { meetingMonitor.reset() }
+            detectMeetings = detect
+            idleMinutes = min(60, max(0, data["idleMinutes"] as? Int ?? 5))
+            manualHold = data["manualHold"] as? Bool ?? false
+            if firstLaunch && !meetingMonitor.supported { player.evaluateJavaScript("meetingAvailable=false") }
+            deadline = data["deadline"] as? Double ?? 0
+            reminderAt = data["reminderAt"] as? Double ?? 0
+            if reminderAt == 0 && reminder.isVisible { dismissReminder() }
+            resumeAt = data["meetingUntil"] as? Double ?? 0
+            outside = data["outside"] as? Bool ?? false
+            noticeSeconds = data["notice"] as? Int ?? 15
+            noticeDetail.stringValue = "间奏 · " + (data["lesson"] as? String ?? "准备休息一下")
+            snoozeButton.title = "推迟 \(data["snooze"] as? Int ?? 5) 分钟"
+            update()
+            if firstLaunch && !verifying && !locked && !backgroundLaunch { showMain() }
+        case "setLoginItem":
+            guard message.webView?.url?.standardizedFileURL == entry.standardizedFileURL,
+                  let enabled = data["enabled"] as? Bool else { return }
+            if verifying {
+                precondition(previewStep == 20 && enabled)
+                previewStep = 21
+                player.evaluateJavaScript("updateLoginItem('on');byId('loginItem').checked") { [weak self] result, error in
+                    precondition(result as? Bool == true && error == nil)
+                    print("PASS: WKWebView login switch request and native confirmation, no system mutation")
+                    self?.previewStep = 10
+                    self?.player.evaluateJavaScript("prefs.reminders[0].due=Date.now()+350;notify()")
+                }
+                return
+            }
+            setLoginItem(enabled)
+        case "reminder": showReminder(data)
+        case "lock": cover()
+        case "fade" where locked && !verifying && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion:
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = min(max(data["duration"] as? Double ?? 0, 0), 0.32)
+                curtains.forEach { $0.animator().alphaValue = 0 }
+            }
+        case "unlock": uncover()
+        case "tick" where locked:
+            lastPulse = Date()
+            paused = data["paused"] as? Bool ?? false
+            let left = data["left"] as? Int ?? 0
+            let text = paused ? "已暂停" : String(format: "%02d:%02d", left/60, left%60)
+            display(text)
+            secondary.forEach { $0.stringValue = "间奏 · 休息中     " + text }
+        case "quit": quit()
+        case "closePanel": hidePanel()
+        default: break
+        }
+        if verifying { verify(command) }
+    }
+
+    private func verify(_ command: String) {
+        switch (previewStep,command) {
+        case (0,"schedule"):
+            precondition(deadline > 0)
+            verifyMenuButton()
+            precondition(reminderAt > Date().timeIntervalSince1970 * 1000 + 2390000)
+            verifyActivity()
+            previewStep = 30
+            player.evaluateJavaScript("deadline=Date.now()+378000; prefs.reminders[0].due=Date.now()+64000")
+            setActivity(.meeting)
+        case (30,"schedule"):
+            precondition(pauseReason == .meeting && deadline == 0 && reminderAt == 0 && !locked)
+            previewStep = 31
+            setActivity(.idle)
+        case (31,"schedule"):
+            precondition(pauseReason == .idle && deadline == 0 && reminderAt == 0 && !locked)
+            previewStep = 32
+            setActivity(.none)
+        case (32,"schedule"):
+            let now = Date().timeIntervalSince1970 * 1000
+            precondition(abs(deadline - now - 378000) < 1000 && abs(reminderAt - now - 64000) < 1000)
+            print("PASS: native meeting to idle transition freezes both timers and resumes without reset")
+            previewStep = 33
+            player.evaluateJavaScript("deadline=Date.now()+interval();notify()")
+        case (33,"schedule"):
+            previewStep = 20
+            player.evaluateJavaScript("updateLoginItem('off');byId('loginItem').click()")
+        case (10,"reminder"):
+            precondition(!locked && !reminder.isVisible && reminderExpiry > Date())
+            precondition(reminderTitle.stringValue == "喝口水吧" && reminderDetail.stringValue.contains("40 分钟"))
+            precondition(deadline > Date().timeIntervalSince1970 * 1000 + 1490000)
+            precondition(chime?.isPlaying == true && chime!.duration > 1.3 && chime!.duration < 1.4)
+            precondition(reminderDetail.frame.minY >= reminderPulse.frame.maxY)
+            func capture(_ path: String, at seconds: Double) {
+                reminderPulse.setElapsed(seconds)
+                let view = reminder.contentView!
+                view.layoutSubtreeIfNeeded()
+                let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+            }
+            if let path = ProcessInfo.processInfo.environment["INTERLUDE_REMINDER_PNG"] { capture(path, at: 2.23) }
+            if let folder = ProcessInfo.processInfo.environment["INTERLUDE_REMINDER_FRAMES"] {
+                for frame in 0..<Int(ReminderPulse.period * 60) {
+                    autoreleasepool { capture("\(folder)/\(frame).png", at: Double(frame) / 60) }
+                }
+            }
+            let singleLine = reminderTitle.frame.height
+            showReminder(["text": String(repeating: "喝水", count: 12), "minutes": 720, "preview": true, "volume": 0])
+            precondition(chime?.isPlaying == false && reminderExpiry.timeIntervalSinceNow <= 4)
+            precondition(reminderTitle.frame.height > singleLine && reminderTitle.frame.minY > reminderDetail.frame.maxY)
+            precondition(reminderTitle.frame.maxY <= reminder.frame.height && reminderTitle.frame.maxX <= 252)
+            precondition(reminderDetail.frame.minY >= reminderPulse.frame.maxY)
+            if let path = ProcessInfo.processInfo.environment["INTERLUDE_LONG_REMINDER_PNG"] { capture(path, at: 1.1) }
+            dismissReminder()
+            print("PASS: reminder chime playback at test volume zero, silent preview and pulse layout")
+            print("PASS: native timer delivered 40-minute reminder offscreen without resetting focus, 24-character layout")
+            previewStep = 1
+            player.evaluateJavaScript("prefs.sound=false;deadline=Date.now()-1;notify()")
+        case (1,"lock"):
+            precondition(locked && !curtains.isEmpty && curtains.count == NSScreen.screens.count)
+            precondition(curtains.allSatisfy { window in NSScreen.screens.contains { $0.frame == window.frame } && !window.isVisible })
+            print("Offscreen curtains: \(curtains.count), sizes: \(curtains.map { $0.frame.size })")
+            let original = curtains
+            let originalFrame = original[0].frame
+            for iteration in 1...50 {
+                if iteration == 25 {
+                    original[0].setFrame(originalFrame.insetBy(dx: 25, dy: 25), display: false)
+                }
+                NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+                guard curtains.elementsEqual(original, by: { $0 === $1 }), player.window === original[0],
+                      original[0].frame == originalFrame, player.frame.size == originalFrame.size else {
+                    print("FAIL: screen notification \(iteration) replaced the training window or lost layout")
+                    exit(1)
+                }
+            }
+            print("PASS: 50 screen notifications, stable training window and in-place resizing")
+            let displays = NSScreen.screens
+            if displays.count > 1, let initial = displays.first(where: { $0.displayID == trainingDisplay }) {
+                for layout in [Array(displays.reversed()), [initial], displays, displays.filter { $0 !== initial }, displays] {
+                    let retained = layout.first { $0.displayID == trainingDisplay }
+                    layoutCurtains(on: layout)
+                    guard curtains.count == layout.count, secondary.count == layout.count - 1,
+                          curtains.first === original[0], player.window === original[0],
+                          player.frame.size == original[0].frame.size,
+                          retained == nil || original[0].frame == retained?.frame,
+                          layout.allSatisfy({ monitor in curtains.contains { $0.frame == monitor.frame && !$0.isVisible } }) else {
+                        print("FAIL: display reconfiguration changed the player window or lost coverage")
+                        exit(1)
+                    }
+                }
+                print("PASS: simulated screen reorder, disconnect, reconnect and training display removal")
+            }
+            previewStep = 2
+            player.evaluateJavaScript("""
+            (()=>{
+              const check=(kind,time)=>{
+                if(session.kind!==kind) start(kind,true)
+                session.start=performance.now()-time*1000
+                render()
+                const rect=byId('scene').getBoundingClientRect()
+                if(rect.width<1 || rect.bottom>innerHeight) throw Error(kind)
+              }
+              check('eye',5)
+              if(byId('breath').textContent!=='轻轻吸气') throw Error('eye')
+              check('foot',22.82)
+              if(byId('hit0').style.opacity!=='1' || byId('hit1').style.opacity!=='0') throw Error('foot')
+              pause();pause()
+              check('lift',29)
+              if(!byId('move').textContent.includes('小休')) throw Error('lift')
+              check('shrug',6)
+              if(!byId('sleeve').getAttribute('d') || !byId('move').textContent.includes('保持')) throw Error('shrug')
+              check('spread',11)
+              if(!byId('finger4').style.transform || !byId('move').textContent.includes('并拢')) throw Error('spread')
+              check('spread',31)
+              if(session.scene!=='rest' || session.limit>=300 || !byId('restClock') || today().length!==1) throw Error('rest')
+              session.start=performance.now()-(session.limit-10)*1000
+              render()
+              if(byId('restClock').textContent!=='00:10') throw Error('countdown')
+              return true
+            })()
+            """) { [weak self] result, error in
+                precondition(result as? Bool == true, "WKWebView verification failed: \(String(describing: error))")
+                guard let self else { return }
+                precondition(self.locked && self.curtains.count == NSScreen.screens.count && self.lastText == "00:10")
+                precondition(self.secondary.allSatisfy { $0.stringValue.contains("00:10") })
+                print("PASS: native lessons, shared break budget, free rest with synchronized displays")
+                self.player.evaluateJavaScript("session.start-=10010;render()")
+            }
+        case (2,"schedule") where !locked:
+            precondition(curtains.isEmpty && player.window === main && deadline > 0)
+            print("PASS: scheduled lock, layout, completion, restore, restart")
+            exit(0)
+        default: break
+        }
+    }
+
+    private func verifyActivity() {
+        precondition(detectMeetings && idleMinutes == 5 && PauseReason.inactiveSeconds >= 0)
+        precondition(PauseReason.current(meeting: false, idleMinutes: 5, inactiveSeconds: 299.9, training: false) == .none)
+        precondition(PauseReason.current(meeting: false, idleMinutes: 5, inactiveSeconds: 300, training: false) == .idle)
+        precondition(PauseReason.current(meeting: false, idleMinutes: 0, inactiveSeconds: 900, training: false) == .none)
+        precondition(PauseReason.current(meeting: false, idleMinutes: 1, inactiveSeconds: 900, training: true) == .none)
+        precondition(PauseReason.current(meeting: true, idleMinutes: 5, inactiveSeconds: 900, training: true) == .meeting)
+        let browser = MeetingAudio(bundleID: "com.google.Chrome.helper", input: false, output: true)!
+        let messenger = MeetingAudio(bundleID: "com.electron.lark.helper", input: false, output: true)!
+        precondition(MeetingAudio(bundleID: "com.tencent.meeting", input: false, output: false) == nil)
+        precondition(MeetingAudio(bundleID: "com.apple.VoiceMemos", input: true, output: false) == nil)
+        var calls = MeetingState()
+        func sample(_ audio: [MeetingAudio], at time: Double) -> Bool {
+            calls.sample(audio, desktop: DesktopMeetings.observe([:], audio: audio), now: time)
+        }
+        precondition(!sample([browser, messenger], at: 0))
+        precondition(sample([MeetingAudio(bundleID: "com.electron.lark", input: true, output: true)!], at: 2))
+        precondition(sample([messenger], at: 7) && sample([messenger], at: 12))
+        precondition(sample([], at: 16) && !sample([browser], at: 21))
+        precondition(sample([MeetingAudio(bundleID: "us.zoom.xos", input: false, output: true)!], at: 25))
+        precondition(!sample([], at: 35))
+        if meetingMonitor.supported {
+            _ = DesktopMeetings.observe(DesktopMeetings.runningClients(), audio: MeetingAudio.activeClients())
+        }
+        print("PASS: idle thresholds, training protection, microphone to mute, CoreAudio supported=\(meetingMonitor.supported)")
+        verifyMutedMeetings()
+    }
+
+    private func verifyMutedMeetings() {
+        let feishu = DesktopMeetings.audioIdentity("/Applications/Lark.app/Contents/Frameworks/Lark Framework.framework/Versions/147/Libraries/video_conference_sdk", bundle: "")
+        let dingTalk = DesktopMeetings.audioIdentity("/Applications/DingTalk.app/Contents/Frameworks/DingMeeting.app/Contents/MacOS/DingMeeting", bundle: "com.dingtalk.mac")
+        let tencent = DesktopMeetings.audioIdentity("/Applications/TencentMeeting.app/Contents/MacOS/TencentMeeting", bundle: "")
+        precondition(feishu == ("com.electron.lark", true) && dingTalk == ("com.dingtalk.meeting", true))
+        precondition(tencent.client == "com.tencent.meeting")
+        precondition(MeetingAudio.clientName("5ZSL2CJU2T.com.dingtalk.mac.tblive") == nil)
+        precondition(MeetingAudio.clientName("com.tencent.meeting.Transcode") == nil)
+        let mainFrame = CGRect(x: 0, y: 0, width: 1120, height: 790)
+        let secondFrame = CGRect(x: 40, y: 120, width: 930, height: 610)
+        let targets: [(MeetingApp, String)] = [(.dingTalk, "5ZSL2CJU2T.com.dingtalk.mac"), (.feishu, "com.electron.lark.helper.renderer"), (.tencent, "com.tencent.meeting")]
+        for (app, identifier) in targets {
+            let output = MeetingAudio(bundleID: identifier, input: false, output: true)!
+            var evidence = DesktopMeetings.observe([:], audio: [output])[app]!
+            var state = DesktopCallState()
+            precondition(!state.sample(evidence, app: app, now: 0))
+            precondition(!state.sample(MeetingEvidence(), app: app, now: 1.5))
+            evidence.addWindow(mainFrame, layer: 0, dedicated: false)
+            evidence.addWindow(mainFrame, layer: 0, dedicated: false)
+            evidence.addWindow(CGRect(x: 0, y: 0, width: 260, height: 70), layer: 0, dedicated: false)
+            precondition(evidence.windows.count == 1)
+            if app != .tencent {
+                for instant in [3.0, 4.5, 6, 7.5, 9] { precondition(!state.sample(evidence, app: app, now: instant)) }
+            }
+            evidence.addWindow(secondFrame, layer: 0, dedicated: false)
+            for instant in [12.0, 13.5, 15, 16.5] { _ = state.sample(evidence, app: app, now: instant) }
+            precondition(state.sample(evidence, app: app, now: 18))
+            precondition(state.sample(MeetingEvidence(playback: true), app: app, now: 22))
+            precondition(state.sample(MeetingEvidence(displayAwake: true), app: app, now: 28))
+            precondition(state.sample(MeetingEvidence(), app: app, now: 32))
+            precondition(!state.sample(MeetingEvidence(), app: app, now: 37))
+        }
+        for identifier in ["5ZSL2CJU2T.com.dingtalk.meeting", "5ZSL2CJU2T.com.dingtalk.meetingbuddy", "com.electron.lark", "com.tencent.meeting.services.wmexternal"] {
+            let audio = MeetingAudio(bundleID: identifier, input: false, output: true, fromHelper: identifier == "com.electron.lark")!
+            var calls = MeetingState()
+            let desktop = DesktopMeetings.observe([:], audio: [audio])
+            precondition(!calls.sample([audio], desktop: desktop, now: 0))
+            precondition(calls.sample([audio], desktop: desktop, now: 3))
+            precondition(calls.activeApp == MeetingApp(client: audio.client))
+            precondition(!calls.sample([], desktop: [:], now: 12))
+            precondition(calls.activeApp == nil)
+        }
+        var noAudio = MeetingEvidence(conferenceProcess: true)
+        precondition(noAudio.confirmationDelay(for: .dingTalk) == nil)
+        noAudio.addWindow(secondFrame, layer: 0, dedicated: true)
+        precondition(noAudio.confirmationDelay(for: .dingTalk) != nil)
+        var floating = MeetingEvidence(playback: true)
+        floating.addWindow(CGRect(x: 0, y: 0, width: 320, height: 180), layer: Int(CGWindowLevelForKey(.floatingWindow)), dedicated: false)
+        precondition(floating.confirmationDelay(for: .feishu) != nil)
+        var independent = MeetingState()
+        let unrelated: [MeetingApp: MeetingEvidence] = [.dingTalk: MeetingEvidence(displayAwake: true), .feishu: MeetingEvidence(playback: true)]
+        for instant in [0.0, 1.5, 3, 4.5, 6, 7.5] { precondition(!independent.sample([], desktop: unrelated, now: instant)) }
+        print("PASS: simulated muted joins in DingTalk, Feishu and Tencent, minimize, exit, isolated apps, duplicate windows and short alerts")
+    }
+
+    private func inspectMenuButton(at path: String) {
+        guard let button = status?.button, let window = button.window else { return }
+        let visible = window.occlusionState.contains(.visible) && window.isVisible && !button.isHiddenOrHasHiddenAncestor
+        let minutes = max(0, Int(ceil((reminderAt / 1000 - Date().timeIntervalSince1970) / 60)))
+        NSLog("Interlude menu visible=\(visible) frame=\(window.frame) nextReminderMinutes=\(minutes)")
+        NSLog("Interlude login item=\(Self.loginState(SMAppService.mainApp.status))")
+        guard let bitmap = button.bitmapImageRepForCachingDisplay(in: button.bounds) else { return }
+        button.cacheDisplay(in: button.bounds, to: bitmap)
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+    }
+
+    private func verifyMenuButton() {
+        let launch = NSAppleEventDescriptor(eventClass: kCoreEventClass, eventID: kAEOpenApplication, targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        precondition(!Self.isLoginLaunch(launch))
+        launch.setParam(NSAppleEventDescriptor(enumCode: keyAELaunchedAsLogInItem), forKeyword: keyAEPropData)
+        precondition(Self.isLoginLaunch(launch))
+        precondition(Self.loginState(.enabled) == "on" && Self.loginState(.notRegistered) == "off" && Self.loginState(.requiresApproval) == "approval")
+        print("PASS: login launch detection and login item states, no registration changes")
+        let button = NSButton(frame: NSRect(x: 0, y: 0, width: 30, height: 24))
+        configureMenuButton(button)
+        precondition(button.image?.isTemplate == true && button.image?.isValid == true)
+        precondition(button.title.isEmpty && button.imagePosition == .imageOnly)
+        precondition(button.toolTip?.contains(lastText) == true && button.accessibilityLabel() == "间奏")
+        precondition(!version.isEmpty && main.title == "间奏")
+        precondition(button.target === self && button.action == #selector(menuClick))
+        print("PASS: icon-only menu button, timer tooltip and direct panel action")
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        uncover()
+        started = false
+        pauseReason = .none
+        meetingName = ""
+        mirroring = false
+        webView.loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent())
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "interlude-macos",
+  "private": true,
+  "scripts": {
+    "test": "node --check app.js && node check.cjs",
+    "build": "bash build.sh",
+    "release": "bash release.sh"
+  },
+  "devDependencies": {
+    "playwright": "1.58.0"
+  }
+}

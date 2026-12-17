@@ -1,0 +1,534 @@
+const path=require('node:path')
+const {pathToFileURL}=require('node:url')
+const assert=require('node:assert/strict')
+const {chromium}=require('playwright')
+const scenarios=[]
+function scenario(name,run){scenarios.push({name,run})}
+scenario('首次启动使用默认专注、休息、训练与喝水提醒',async({page,inspect})=>{
+  assert.equal(await page.locator('.panel .title').innerText(),'间奏 · Interlude')
+  assert.deepEqual(await inspect(()=>[prefs.minutes,prefs.breakMinutes,next(),prefs.reminders.length,prefs.reminders[0].minutes,prefs.reminders[0].enabled,prefs.detectMeetings,prefs.idleMinutes,today().length]),[25,5,'eye',1,40,true,true,5,0])
+})
+scenario('重新打开间奏恢复偏好、专注暂停和自定义提醒',async({page,inspect,click})=>{
+  await inspect(()=>{
+    localStorage.setItem('interlude-v1',JSON.stringify({minutes:37,breakMinutes:6,reminders:[{text:'站起来',minutes:28,enabled:true}],detectMeetings:false,idleMinutes:10}))
+    localStorage.setItem('interlude-clock-v1',JSON.stringify({minutes:37,held:123000}))
+  })
+  await page.reload()
+  assert.equal(await page.locator('.panel .title').innerText(),'间奏 · Interlude')
+  assert.deepEqual(await inspect(()=>[prefs.minutes,prefs.breakMinutes,remaining(),prefs.reminders[0].text,prefs.detectMeetings,prefs.idleMinutes]),[37,6,123,'站起来',false,10])
+  await click('hold');await click('eye')
+  assert.equal(await page.title(),'间奏 · 休息中')
+})
+scenario('损坏的配置不会挡住启动',async({page,inspect})=>{
+  await inspect(()=>localStorage.setItem('interlude-v1',JSON.stringify({order:[],cursor:-2,minutes:0,records:[null,{kind:'nothing'}]})))
+  await page.reload()
+  assert.deepEqual(await inspect(()=>[next(),remaining(),today().length]),['eye',1500,0])
+  await inspect(()=>localStorage.setItem('interlude-v1','{'))
+  await page.reload()
+  assert.equal(await page.locator('.option').count(),5)
+})
+scenario('跨日保留近七天的完整训练',async({inspect,click,page})=>{
+  await inspect(()=>{prefs.records=[1,9].map(days=>({end:Date.now()-days*86400000,kind:'eye'}));start('eye');session.start-=25001;render()})
+  await page.reload()
+  assert.deepEqual(await inspect(()=>[today().length,prefs.records.length]),[1,2])
+  await click('history')
+  assert.match(await page.locator('dialog').innerText(),/40 秒/)
+})
+scenario('取消清除、确认删除与关闭记录',async({inspect,click,page})=>{
+  await inspect(()=>{start('eye');session.start-=300001;render()})
+  await click('history');await page.uncheck('#logging');await click('clear');await click('close')
+  assert.equal(await inspect(()=>today().length),1)
+  await click('history');await click('clear');await click('erase');await page.reload()
+  await inspect(()=>{start('eye');session.start-=300001;render()})
+  assert.deepEqual(await inspect(()=>[prefs.log,today().length]),[false,0])
+})
+scenario('重开后恢复专注和手动暂停，过期不补锁',async({page,inspect,click})=>{
+  await inspect(()=>{deadline=Date.now()+378000;notify()});await page.reload()
+  assert.equal(await inspect(()=>remaining()),378)
+  await click('hold');await page.reload();assert.equal(await inspect(()=>held!==null),true)
+  await inspect(()=>{held=null;deadline=Date.now()-1000;notify()});await page.reload()
+  assert.equal(await inspect(()=>!session && remaining()>1495),true)
+})
+scenario('试练退出保留专注，暂停时推迟不擅自开始',async({inspect,click,page})=>{
+  await inspect(()=>{deadline=Date.now()+488000})
+  await click('foot');await page.keyboard.press('Escape')
+  assert.equal(await inspect(()=>remaining()),488)
+  await click('hold');await click('eye');assert.equal(await page.locator('[data-act=later]').isVisible(),false);await click('skip')
+  assert.equal(await inspect(()=>held!==null && remaining()===488 && today().length===0),true)
+})
+scenario('会议免打扰跨重启，到时自动继续',async({page,inspect,click})=>{
+  await inspect(()=>{deadline=Date.now()+2000});await click('meeting');await click('quiet30');await page.reload()
+  assert.equal(await inspect(()=>meetingUntil>Date.now()+1795000 && held!==null),true)
+  await inspect(()=>{meetingUntil=Date.now()-1;tick()})
+  assert.equal(await inspect(()=>held===null && remaining()>=15 && !session),true)
+})
+scenario('离席、睡眠、会议交叠只冻结一次，恢复精确到原剩余时间',async({inspect})=>{
+  const result=await inspect(()=>{
+    let now=Date.now()
+    Date.now=()=>now
+    deadline=now+378000
+    prefs.reminders[0].due=now+90000
+    const snapshots=[]
+    for (const reason of ['idle','sleep','idle','meeting','meeting','idle']) {
+      setActivity(reason);now+=900000;tick(true);act('start')
+      snapshots.push([remaining(),nextReminderTime(),session,byId('time').textContent])
+    }
+    setActivity('');tick(true)
+    const left=[remaining(),nextReminderTime()-now,session]
+    now+=5000;setActivity('');tick(true)
+    return {snapshots,left,after:remaining()}
+  })
+  for (const snapshot of result.snapshots) assert.deepEqual(snapshot,[378,0,null,'06:18'])
+  assert.deepEqual(result.left,[378,90000,null]);assert.equal(result.after,373)
+})
+scenario('会议开始立即撤销预告和提醒，已进入预告的剩余秒数不变',async({inspect,page})=>{
+  await page.addInitScript(()=>{
+    window.signals=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:message=>signals.push(message)}}}
+  })
+  await page.reload()
+  const result=await inspect(()=>{
+    let now=Date.now()
+    Date.now=()=>now
+    deadline=now+6000;tick();setActivity('meeting')
+    now+=3600000;tick(true);start('eye')
+    const state=[signals.at(-1).deadline,signals.at(-1).reminderAt,warning,remaining(),session,app.querySelector('.work .dim').textContent]
+    setActivity('');tick(true)
+    return [state,remaining(),warning,signals.at(-1).deadline-now,signals.some(item=>item.command==='lock' || item.command==='reminder')]
+  })
+  assert.deepEqual(result,[[0,0,false,6,null,'会议中 · 计时已暂停'],6,true,6000,false])
+})
+scenario('会议结束不解除手动暂停，免打扰到期不越过离席',async({inspect,click})=>{
+  await inspect(()=>{deadline=Date.now()+378000})
+  await click('hold')
+  assert.equal(await inspect(()=>{setActivity('meeting');setActivity('');return held!==null && remaining()===378}),true)
+  await click('hold');await click('meeting');await click('quiet15')
+  assert.deepEqual(await inspect(()=>{
+    setActivity('idle');meetingUntil=Date.now()-1;tick(true)
+    const result=[held,quiet,pauseReason,remaining(),nextReminderTime()]
+    setActivity('');return [...result,remaining()]
+  }),[null,false,'idle',378,0,378])
+})
+scenario('钉钉、飞书和腾讯会议切换时只更新名称，不重置暂停时间',async({inspect})=>{
+  const result=await inspect(()=>{
+    let now=Date.now()
+    Date.now=()=>now
+    deadline=now+594000;prefs.reminders[0].due=now+83000
+    const labels=['钉钉','飞书','腾讯'].map(name=>{
+      setActivity('meeting',now,name);now+=1200000;tick(true)
+      return [app.querySelector('.work .dim').textContent,remaining(),nextReminderTime()]
+    })
+    setActivity('idle');now+=600000;setActivity('')
+    return [labels,remaining(),nextReminderTime()-now,meetingName]
+  })
+  assert.deepEqual(result,[['钉钉','飞书','腾讯'].map(name=>[name+'会议中 · 计时已暂停',594,0]),594,83000,''])
+})
+scenario('投屏和会议一起结束，保留剩余时间而非重新开始整轮',async({inspect})=>{
+  assert.deepEqual(await inspect(()=>{
+    let now=Date.now()
+    Date.now=()=>now
+    deadline=now+317000;setActivity('meeting');projecting(true)
+    now+=5400000;projecting(false);tick(true)
+    const before=[remaining(),nextReminderTime(),session]
+    setActivity('');now+=2000;tick(true)
+    return [...before,remaining()]
+  }),[317,0,null,315])
+})
+scenario('自动暂停重开后保留专注和每条提醒的剩余时间',async({page,inspect})=>{
+  await inspect(()=>{
+    const earlier=Date.now()-3600000
+    deadline=earlier+378000;prefs.reminders[0].due=earlier+64000;save();setActivity('meeting',earlier)
+  })
+  await page.reload()
+  assert.deepEqual(await inspect(()=>[remaining(),Math.ceil((nextReminderTime()-Date.now())/1000),pauseReason]),[378,64,''])
+})
+scenario('会议中新增提醒从恢复时开始，未改动的提醒接着计时',async({page,inspect,click})=>{
+  await inspect(()=>{prefs.reminders[0].due=Date.now()+78000;setActivity('meeting')})
+  await click('reminders');await click('addReminder')
+  await page.locator('[aria-label=提醒内容]').last().fill('站起来')
+  await page.locator('[aria-label=提醒间隔]').last().fill('3')
+  await click('saveReminders')
+  assert.deepEqual(await inspect(()=>{
+    const now=Date.now()+3600000
+    setActivity('',now)
+    return prefs.reminders.map(item=>Math.ceil((item.due-now)/1000))
+  }),[78,180])
+})
+scenario('免打扰面板自动暂停选项即时生效、重启保留，布局无裁切',async({page,inspect,click})=>{
+  await page.addInitScript(()=>{
+    window.webkit={messageHandlers:{interlude:{postMessage:message=>{if(message.command==='schedule') window.latest=message}}}}
+  })
+  await page.reload();await click('meeting')
+  assert.deepEqual(await inspect(()=>[latest.detectMeetings,latest.idleMinutes]),[true,5])
+  for (const height of [388,468]) {
+    await page.setViewportSize({width:356,height})
+    assert.equal(await inspect(()=>modal.scrollHeight<=modal.clientHeight && modal.scrollWidth<=modal.clientWidth),true)
+  }
+  await page.uncheck('#detectMeetings');await page.selectOption('#idleMinutes','0')
+  assert.deepEqual(await inspect(()=>[latest.detectMeetings,latest.idleMinutes]),[false,0])
+  await page.selectOption('#idleMinutes','3');await page.reload();await click('meeting')
+  assert.deepEqual(await inspect(()=>[byId('detectMeetings').checked,byId('idleMinutes').value,latest.idleMinutes]),[false,'3',3])
+})
+scenario('训练时接通会议撤去遮罩，不误记完成，不丢失试练前的时间',async({inspect})=>{
+  assert.deepEqual(await inspect(()=>{
+    prefs.sound=false;deadline=Date.now()+356000;start('foot');setActivity('meeting');tick(true)
+    return [session,remaining(),today().length,document.body.className,nextReminderTime()]
+  }),[null,356,0,'',0])
+})
+scenario('任意专注分钟数，越界和空训练不保存',async({page,inspect,click})=>{
+  await click('settings');await page.fill('#minutes','0');await click('save')
+  assert.equal(await inspect(()=>modal.open && prefs.minutes===25),true)
+  await page.fill('#minutes','37');await click('tabLessons')
+  for(const kind of ['lift','foot','eye','shrug','spread']) await page.uncheck(`[value=${kind}]`)
+  await click('save');assert.equal(await inspect(()=>modal.open),true)
+  await page.check('[value=eye]');await click('save');await page.reload()
+  assert.deepEqual(await inspect(()=>[prefs.minutes,prefs.order]),[37,['eye']])
+})
+scenario('工作日跨夜按开始日计算，排除周末',async({inspect,click,page})=>{
+  const result=await inspect(()=>{
+    const hours={enabled:true,start:'22:00',end:'06:00',weekdays:true}
+    return [[4,22],[5,5],[5,6],[5,23],[7,4]].map(([date,hour])=>working(new Date(2026,11,date,hour),hours))
+  })
+  assert.deepEqual(result,[true,true,false,false,false])
+  await click('settings');await click('tabHours');await page.check('#limited');await page.fill('#toHour','09:00');await click('save')
+  assert.equal(await inspect(()=>modal.open),true)
+})
+scenario('正在编辑时不打断，关闭后重新预告',async({inspect,click,page})=>{
+  await click('settings');await page.fill('#minutes','47')
+  assert.deepEqual(await inspect(()=>{deadline=Date.now()-5;tick(true);return [session,modal.open,byId('minutes').value]}),[null,true,'47'])
+  await click('close');await page.waitForFunction(()=>remaining()>14)
+  assert.equal(await inspect(()=>prefs.minutes),25)
+})
+scenario('面板与训练页都按设定时间推迟',async({page,inspect,click})=>{
+  await click('settings');await page.selectOption('#notice','30');await page.selectOption('#snooze','10');await click('save')
+  await inspect(()=>{deadline=Date.now()+25000;tick()});await click('later')
+  assert.equal(await inspect(()=>remaining()),600)
+  await click('eye');await click('later');assert.equal(await inspect(()=>remaining()),600)
+})
+scenario('试听、节拍、恢复和结束音直接跟随系统，不受额外配置影响',async({page,inspect,click,seek})=>{
+  await inspect(()=>localStorage.setItem('interlude-v1',JSON.stringify({...prefs,volume:10,reminderVolume:25})))
+  await page.reload()
+  assert.deepEqual(await inspect(()=>[Object.hasOwn(prefs,'volume'),prefs.reminderVolume]),[false,25])
+  await click('settings');await click('tabLessons')
+  assert.equal(await page.locator('#volume').count(),0)
+  assert.match(await page.locator('#tabLessons').innerText(),/跟随系统音量/)
+  await click('listen');assert.equal(await inspect(()=>bellBus.gain.value),1)
+  await click('save');await click('foot')
+  await page.waitForFunction(()=>session.bus?.gain.value===1)
+  await click('sound');assert.equal(await inspect(()=>session.bus),null)
+  await click('sound');await page.waitForFunction(()=>session.bus?.gain.value===1)
+  await seek(301);assert.equal(await inspect(()=>bellBus.gain.value),1)
+})
+scenario('重新打开后保留训练静音，不影响自定义提醒',async({page,inspect,click,seek})=>{
+  await inspect(()=>localStorage.setItem('interlude-v1',JSON.stringify({...prefs,sound:false,volume:75})))
+  await page.reload();await click('eye');await seek(4)
+  assert.equal(await inspect(()=>!prefs.sound && !session.bus && prefs.reminderSound),true)
+  await seek(301);assert.equal(await inspect(()=>!bellBus),true)
+})
+scenario('五种训练跟随系统，准备、动作和结束音都有足够响度且无削波',async({inspect})=>{
+  const readings=await inspect(async()=>{
+    const samples=[]
+    const rate=48000
+    for (const kind of Object.keys(lessons)) {
+      for (const speed of kind==='foot'?choices.speed:[100]) {
+        prefs.speed=speed
+        const end=durationFor(kind)+3
+        const context=new OfflineAudioContext(2,(end+2)*rate,rate)
+        const bus=trainingBus(context)
+        for (const event of soundtrack(kind)) playNote(context,bus,event,event.at)
+        const buffer=await context.startRendering()
+        const left=buffer.getChannelData(0),right=buffer.getChannelData(1)
+        let peak=0
+        for (let frame=0;frame<left.length;frame++) peak=Math.max(peak,Math.abs(left[frame]),Math.abs(right[frame]))
+        const energy=at=>{
+          const start=Math.round(at*rate)
+          let total=0
+          for (let frame=start;frame<start+rate/5;frame++) total+=left[frame]**2+right[frame]**2
+          return Math.sqrt(total/(2*rate/5))
+        }
+        const cues=kind==='foot'?footBeats().map(beat=>3+beat.time*100/speed):kind==='eye'?[3,4,7,13,14,17]:kind==='lift'?[3,6]:[3,5,5+lessons[kind].hold]
+        samples.push({kind,speed,peak,ready:energy(kind==='lift'?0:.04),quietest:Math.min(...cues.map(energy)),finish:energy(end)})
+      }
+    }
+    return samples
+  })
+  for (const sample of readings) {
+    const detail=JSON.stringify(sample)
+    assert.ok(sample.peak<.86,detail)
+    assert.ok(sample.ready>.085 && sample.quietest>.07 && sample.finish>.14,detail)
+  }
+})
+scenario('慢速档逐拍对齐声音、示范与累计时间',async({page,click,inspect,seek})=>{
+  await click('settings');await click('tabTempo');await page.selectOption('#speed','75');await click('save');await click('foot')
+  assert.equal(await inspect(()=>beats.every(beat=>session.music.some(note=>note.pitch===184 && Math.abs(note.at-3-beat.time/.75)<.0001))),true)
+  await seek(78.7);assert.match(await page.locator('#score').innerText(),/100/)
+  await seek(81.1);assert.equal(await inspect(()=>today()[0].duration),76)
+  assert.deepEqual(await inspect(()=>[60,100].map(speed=>{prefs.speed=speed;return durationFor('foot')})),[95,57])
+})
+scenario('安静远眺不催呼吸，20 秒后才响铃',async({page,click,inspect,seek})=>{
+  await click('settings');await click('tabTempo');await page.uncheck('#guided');await click('save');await page.reload()
+  await click('eye');await seek(8)
+  assert.equal(await page.locator('#breath').innerText(),'自然呼吸')
+  assert.equal(await inspect(()=>Math.min(...session.music.map(item=>item.at))),23)
+  await click('sound');assert.equal(await inspect(()=>session.bus),null)
+})
+scenario('锁屏直接换练，只有完整一项计入记录',async({click,inspect,seek})=>{
+  await click('eye');await seek(8);await click('swap')
+  assert.deepEqual(await inspect(()=>[session.kind,session.scene,today().length]),['foot','ready',0])
+  await seek(62.2);assert.deepEqual(await inspect(()=>[today().length,today()[0].kind,next()]),[1,'foot','lift'])
+})
+scenario('小屏全键盘暂停、换练、静音与退出',async({page,click,inspect})=>{
+  await page.setViewportSize({width:320,height:640});await click('eye')
+  assert.equal(await inspect(()=>[...app.querySelectorAll('footer button')].every(control=>{const box=control.getBoundingClientRect();return box.left>=0 && box.right<=innerWidth})),true)
+  await page.keyboard.press('Space');assert.equal(await inspect(()=>session.paused!==null),true)
+  await page.keyboard.press('n');await page.keyboard.press('m')
+  assert.deepEqual(await inspect(()=>[session.kind,prefs.sound]),['foot',false])
+  await page.keyboard.press('Escape');assert.equal(await inspect(()=>session),null)
+})
+scenario('镜像信号阻止弹窗，退出镜像后完整重计',async({inspect,click})=>{
+  await click('foot')
+  assert.deepEqual(await inspect(()=>{projecting(true);deadline=Date.now()-1;tick(true);start('eye');return [session,today().length,byId('time').innerText]}),[null,0,'投屏中'])
+  assert.equal(await inspect(()=>{projecting(false);return remaining()}),1500)
+  await click('hold');assert.equal(await inspect(()=>{projecting(true);projecting(false);return held!==null}),true)
+})
+scenario('进程停顿后不补播，不把离开时间算成完成',async({page,inspect,click})=>{
+  await click('eye')
+  assert.deepEqual(await inspect(()=>{
+    cancelAnimationFrame(frame);session.start=performance.now()-30000;session.lastFrame=session.start+5000;animate()
+    return [session?.paused!=null,today().length,byId('far')?.textContent]
+  }),[true,0,'00:18'])
+  await page.keyboard.press('Space');await page.waitForTimeout(100)
+  assert.equal(await inspect(()=>session.paused===null && session.scene==='active'),true)
+})
+scenario('新用户能找到退出说明，禁用记录后首页正确反馈',async({inspect,page,click})=>{
+  await click('help');assert.match(await page.getByRole('dialog',{name:'使用指南'}).innerText(),/Esc/)
+  await page.keyboard.press('Escape');await click('history');await page.uncheck('#logging');await page.keyboard.press('Escape')
+  await page.reload();assert.equal(await inspect(()=>app.querySelector('.tail button').innerText),'休息记录已关闭')
+})
+scenario('开机自启仅在 Mac 显示，等系统确认后更新，不改动计时和偏好',async({page,inspect})=>{
+  assert.equal(await page.locator('#loginItem').count(),0)
+  await page.addInitScript(()=>{
+    window.requests=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:data=>{if (data.command==='setLoginItem') requests.push(data.enabled)}}}}
+  })
+  await page.reload()
+  const original=await inspect(()=>[deadline,JSON.stringify(prefs)])
+  const toggle=page.getByRole('switch',{name:'开机自启'})
+  assert.equal(await toggle.isDisabled(),true)
+  await inspect(()=>updateLoginItem('off'))
+  await toggle.click()
+  assert.deepEqual(await inspect(()=>[requests,byId('loginItem').checked,byId('loginItem').disabled]),[[true],false,true])
+  await inspect(()=>{updateLoginItem('on');home()})
+  assert.equal(await toggle.isChecked(),true)
+  await toggle.click();await inspect(()=>updateLoginItem('off'))
+  assert.deepEqual(await inspect(()=>requests),[true,false])
+  assert.equal(await toggle.isChecked(),false)
+  await inspect(()=>updateLoginItem('approval'))
+  assert.equal(await toggle.isChecked(),false)
+  assert.match(await page.locator('.loginItem').innerText(),/待批准/)
+  await inspect(()=>updateLoginItem('on'))
+  assert.equal(await toggle.isChecked(),true)
+  assert.deepEqual(await inspect(()=>[deadline,JSON.stringify(prefs)]),original)
+})
+scenario('原尺寸面板无裁切，非工作时段隐藏暂停操作',async({page,inspect,click})=>{
+  await page.addInitScript(()=>window.webkit={messageHandlers:{interlude:{postMessage:()=>{}}}})
+  await page.reload();await click('settings')
+  for (const mode of ['tabClock','tabLessons','tabTempo','tabHours']) {
+    await click(mode)
+    assert.equal(await inspect(()=>{const sheet=document.querySelector('.sheet:not([hidden])');return sheet.scrollHeight<=sheet.clientHeight && modal.scrollHeight<=modal.clientHeight}),true,mode)
+  }
+  await click('close');await click('help')
+  assert.equal(await inspect(()=>{const guide=document.querySelector('.guidebook');return guide.scrollHeight<=guide.clientHeight}),true)
+  await page.keyboard.press('Escape');await inspect(()=>{outside=true;home()})
+  assert.equal(await page.locator('[data-act=hold]').isVisible(),false)
+})
+scenario('多条自定义提醒独立保存，取消、预览和禁用不改专注时间',async({page,inspect,click})=>{
+  const original=await inspect(()=>[deadline,prefs.reminders[0].due])
+  await click('reminders')
+  assert.equal(await page.getByLabel('提醒间隔').inputValue(),'40')
+  await page.getByLabel('提醒内容').fill('喝水 <b>一杯</b>')
+  await click('previewReminder')
+  assert.equal(await page.locator('#reminderBanner strong').textContent(),'喝水 <b>一杯</b>')
+  assert.equal(await page.locator('#reminderBanner b').count(),0)
+  await page.locator('#reminderBanner button').click()
+  await click('addReminder')
+  await page.getByLabel('提醒内容').last().fill('起身走走')
+  await page.getByLabel('提醒间隔').last().fill('50')
+  await click('saveReminders');await page.reload()
+  assert.deepEqual(await inspect(()=>[deadline,prefs.reminders[0].due]),original)
+  await click('reminders');await click('removeReminder');await click('close')
+  assert.equal(await inspect(()=>prefs.reminders.length),2)
+  await click('reminders');await page.getByLabel('开启提醒').first().uncheck();await click('saveReminders')
+  assert.equal(await inspect(()=>nextReminderTime()===prefs.reminders[1].due),true)
+  await click('reminders');await click('removeReminder');await click('removeReminder');await click('saveReminders');await page.reload()
+  assert.equal(await inspect(()=>nextReminderTime()),0)
+})
+scenario('提醒校验和过期时间恢复，旧训练顺序不被替换',async({page,inspect,click})=>{
+  await inspect(()=>localStorage.setItem('interlude-v1',JSON.stringify({order:['foot','eye'],cursor:1,reminders:[{text:'喝水',minutes:40,enabled:true,due:1},null,{text:'x',minutes:-1}]})))
+  await page.reload()
+  assert.deepEqual(await inspect(()=>[next(),prefs.reminders.length,Math.round((nextReminderTime()-Date.now())/60000)]),['eye',1,40])
+  await click('reminders');await page.getByLabel('提醒内容').fill('  ');await click('saveReminders')
+  assert.match(await page.locator('#about').innerText(),/提醒/)
+  await page.getByLabel('提醒内容').fill('起身走走')
+  for (const invalid of ['0','1.5','721','']) {
+    await page.getByLabel('提醒间隔').fill(invalid);await click('saveReminders')
+    assert.equal(await inspect(()=>modal.open && prefs.reminders[0].minutes===40),true)
+  }
+  await page.getByLabel('提醒间隔').fill('1');await click('saveReminders')
+  assert.equal(await inspect(()=>Math.round((nextReminderTime()-Date.now())/1000)),60)
+})
+scenario('提醒独立于专注暂停，同一时刻只出现一条，镜像和免打扰不补发',async({inspect,click,page})=>{
+  await click('hold')
+  assert.deepEqual(await inspect(()=>{
+    const before=held
+    prefs.reminders[0].due=Date.now()-1
+    prefs.reminders.push({text:'站起来',minutes:15,due:Date.now(),enabled:true})
+    tick();tick()
+    return [held===before,!session,byId('reminderBanner').querySelector('strong').textContent,Math.round((prefs.reminders[0].due-Date.now())/60000),nextReminderTime()>Date.now()]
+  }),[true,true,'喝口水吧',40,true])
+  await page.locator('#reminderBanner button').click()
+  await click('meeting');await click('quiet0');await page.reload()
+  assert.equal(await inspect(()=>{prefs.reminders[0].due=1;tick();return quiet && !nextReminderTime() && !byId('reminderBanner').matches(':popover-open')}),true)
+  await click('hold')
+  assert.equal(await inspect(()=>{projecting(true);prefs.reminders[0].due=1;tick();projecting(false);tick();return nextReminderTime()>Date.now() && !byId('reminderBanner').matches(':popover-open')}),true)
+})
+scenario('锁屏优先，训练后补一条，唤醒和离席跳过错过的提醒',async({inspect,click})=>{
+  assert.equal(await inspect(()=>{prefs.reminders[0].due=1;deadline=Date.now()+6000;tick();return byId('reminderBanner').matches(':popover-open')}),false)
+  await click('start');await click('skip')
+  assert.equal(await inspect(()=>{tick();return byId('reminderBanner').matches(':popover-open')}),true)
+  assert.equal(await inspect(()=>{
+    byId('reminderBanner').hidePopover();reminderCooldown=0
+    setActivity('idle');prefs.reminders[0].due=1;tick();setActivity('');tick()
+    setActivity('sleep');prefs.reminders[0].due=1;setActivity('');tick()
+    return nextReminderTime()>Date.now() && !byId('reminderBanner').matches(':popover-open')
+  }),true)
+})
+scenario('双肩和手指阶段、节拍、减弱动态效果与完成记录同步',async({page,inspect,click,seek})=>{
+  await page.setViewportSize({width:1280,height:800})
+  for (const [kind,hold,release] of [['shrug',4,'慢慢沉肩'],['spread',5,'慢慢并拢']]) {
+    await click(kind);await seek(3.2)
+    assert.equal(await page.locator('.stretch').isVisible(),true)
+    await seek(5.2);assert.match(await page.locator('#move').innerText(),/保持/)
+    assert.equal(await inspect(()=>session.music.some(note=>note.at===5+lessons[session.kind].hold)),true)
+    await seek(5.1+hold);assert.match(await page.locator('#move').innerText(),new RegExp(release))
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await seek(5.1+2*(hold+4));assert.match(await page.locator('#score').innerText(),/03/)
+    await seek(3*(hold+4)+5.1);assert.equal(await inspect(()=>today().at(-1).kind),kind)
+    assert.equal(await inspect(()=>session.scene),'rest');await click('skip')
+  }
+})
+scenario('休息总时长单独保存，取消及非法输入不影响当前专注',async({page,inspect,click})=>{
+  const before=await inspect(()=>deadline)
+  await click('settings');await click('restPreset10');await click('close')
+  assert.equal(await inspect(()=>prefs.breakMinutes),5)
+  await click('settings')
+  for (const invalid of ['0','1.5','61','']) {
+    await page.fill('#breakMinutes',invalid);await click('save')
+    assert.equal(await inspect(()=>modal.open && prefs.breakMinutes===5),true)
+  }
+  await page.fill('#breakMinutes','7');await click('save');await page.reload()
+  assert.deepEqual(await inspect(()=>[prefs.breakMinutes,prefs.minutes,deadline]),[7,25,before])
+  await click('eye');assert.equal(await inspect(()=>session.limit),420)
+})
+scenario('五分钟含准备和远眺，练完保持遮罩，最后一秒后才开始专注',async({inspect,click,seek,page})=>{
+  await click('eye');await seek(22.2)
+  assert.equal(await inspect(()=>session.scene),'active')
+  await seek(23.1)
+  assert.deepEqual(await inspect(()=>[session.scene,byId('restClock').textContent,today().length,next()]),['rest','04:37',1,'foot'])
+  await page.keyboard.press('n');await click('pause');await page.keyboard.press('m')
+  assert.equal(await inspect(()=>{session.start-=5000;session.paused-=5000;render();return byId('restClock').textContent}),'04:37')
+  await click('resume');await seek(299.1)
+  assert.deepEqual(await inspect(()=>[session.kind,byId('restClock').textContent,today().length]),['eye','00:01',1])
+  await seek(300.01)
+  assert.deepEqual(await inspect(()=>[session,remaining(),today().length,next()]),[null,1500,1,'foot'])
+})
+scenario('换练保留剩余休息，提前结束只记录一次',async({inspect,click,seek})=>{
+  await click('eye');await seek(12.1);await click('swap')
+  assert.equal(await inspect(()=>Math.ceil(session.limit)),288)
+  await seek(60.1)
+  assert.deepEqual(await inspect(()=>[byId('restClock').textContent,today().length]),['03:48',1])
+  await click('skip')
+  assert.deepEqual(await inspect(()=>[session,remaining(),today().length,next()]),[null,1500,1,'lift'])
+})
+scenario('一分钟慢速勾脚完成五十拍后仍有休息时间',async({page,inspect,click,seek})=>{
+  await click('settings');await click('restPreset1');await click('tabTempo');await page.selectOption('#speed','60');await click('save')
+  await click('foot');await seek(57.1)
+  assert.equal(await inspect(()=>session.music.filter(event=>event.pitch===184).length),50)
+  assert.match(await page.locator('#score').innerText(),/50\s*\/ 50/)
+  await page.keyboard.press('n');await seek(58.1)
+  assert.deepEqual(await inspect(()=>[session.kind,session.scene,byId('restClock').textContent]),['foot','rest','00:02'])
+  await seek(60.1);assert.equal(await inspect(()=>session),null)
+})
+scenario('肩和手的次数独立设置，取消不生效，时长与开关同步保存',async({page,inspect,click})=>{
+  await click('settings');await click('tabLessons')
+  await page.getByLabel('轻耸双肩次数').selectOption('5')
+  assert.equal(await page.locator('#shrugDuration').innerText(),'40 秒')
+  assert.equal(await page.locator('#spreadDuration').innerText(),'27 秒')
+  await click('close')
+  assert.equal(await inspect(()=>lessons.shrug.count),3)
+  await click('settings');await click('tabLessons')
+  await page.selectOption('#shrugCount','4');await page.selectOption('#spreadCount','6')
+  await click('save');await page.reload()
+  assert.deepEqual(await inspect(()=>[lessons.shrug.count,lessons.spread.count,durationFor('shrug'),durationFor('spread'),prefs.order.length]),[4,6,32,54,5])
+  assert.match(await page.locator('[data-act=spread]').innerText(),/6 次/)
+  await inspect(()=>localStorage.setItem('interlude-v1',JSON.stringify({...prefs,shrugCount:0,spreadCount:100})))
+  await page.reload()
+  assert.deepEqual(await inspect(()=>[lessons.shrug.count,lessons.spread.count]),[3,3])
+})
+scenario('一分钟内六次手指开合，节拍、动画、计数与自由休息同步',async({page,inspect,click,seek})=>{
+  await click('settings');await click('restPreset1');await click('tabLessons')
+  await page.selectOption('#spreadCount','6');await click('save');await click('spread')
+  assert.match(await page.locator('.lessonMark').innerText(),/6 次 · 54 秒/)
+  assert.deepEqual(await inspect(()=>session.music.filter(note=>note.pitch===392).map(note=>note.at)),[10,19,28,37,46,55])
+  await seek(53.1)
+  assert.equal(await page.locator('.segments i').count(),6)
+  assert.match(await page.locator('#score').innerText(),/06\s*\/ 06/)
+  await seek(57.1)
+  assert.deepEqual(await inspect(()=>[session.scene,byId('restClock').textContent,today()[0].duration]),['rest','00:03',54])
+  await seek(60.1)
+  assert.deepEqual(await inspect(()=>[session,today().length,remaining()]),[null,1,1500])
+})
+scenario('预览使用当前提醒音量，保存不重置计时，静音独立于训练',async({page,inspect,click})=>{
+  await page.addInitScript(()=>{
+    window.alerts=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:message=>{if(message.command==='reminder') alerts.push(message)}}}}
+  })
+  await page.reload()
+  const initial=await inspect(()=>[deadline,prefs.reminders[0].due])
+  await click('reminders');await click('previewReminder')
+  assert.equal(await inspect(()=>alerts.at(-1).volume),50)
+  await page.selectOption('#reminderVolume','25');await click('previewReminder')
+  assert.deepEqual(await inspect(()=>[alerts.at(-1).volume,alerts.at(-1).preview,prefs.reminderVolume]),[25,true,50])
+  await page.uncheck('#reminderSound');await click('previewReminder')
+  assert.equal(await inspect(()=>alerts.at(-1).volume),0)
+  await click('saveReminders');await page.reload()
+  assert.deepEqual(await inspect(()=>[deadline,prefs.reminders[0].due]),initial)
+  assert.deepEqual(await inspect(()=>[prefs.reminderSound,prefs.reminderVolume,prefs.sound]),[false,25,true])
+  await inspect(()=>{prefs.reminders[0].due=1;tick(true);tick(true)})
+  assert.deepEqual(await inspect(()=>alerts.map(message=>[message.volume,message.preview])),[[0,false]])
+  await click('reminders');await page.check('#reminderSound');await click('saveReminders')
+  await inspect(()=>{prefs.sound=false;reminderCooldown=0;prefs.reminders[0].due=1;tick(true);tick(true)})
+  assert.deepEqual(await inspect(()=>alerts.map(message=>message.volume)),[0,25])
+})
+async function run(){
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
+  const entry=pathToFileURL(path.resolve(__dirname,process.argv[2] || 'index.html')).href
+  const errors=[]
+  try {
+    for (const item of scenarios){
+      const page=await browser.newPage({viewport:{width:356,height:388}})
+      page.setDefaultTimeout(2800)
+      page.on('pageerror',error=>errors.push(error.message))
+      await page.goto(entry)
+      const inspect=fn=>page.evaluate(fn)
+      const click=action=>page.locator(`[data-act="${action}"]`).first().click()
+      const seek=seconds=>page.evaluate(time=>{session.start=performance.now()-time*1000;render()},seconds)
+      try { await item.run({page,inspect,click,seek}) }
+      catch (error) { console.error('FAIL:',item.name);throw error }
+      assert.deepEqual(errors,[])
+      await page.close()
+    }
+    console.log(`Interlude: ${scenarios.length} scenarios passed`)
+  }finally{await browser.close()}
+}
+run().catch(error=>{console.error(error);process.exitCode=1})
