@@ -51,7 +51,7 @@ const validInterval=minutes=>Number.isInteger(minutes) && minutes>=1 && minutes<
 prefs.log=true
 const repetitions=[2,3,4,5,6]
 const reminderVolumes=[10,25,50,75,100]
-const choices={notice:[5,10,15,30],snooze:[1,3,5,10,15],speed:[60,75,100],shrugCount:repetitions,spreadCount:repetitions}
+const choices={notice:[5,10,15,30],speed:[60,75,100],shrugCount:repetitions,spreadCount:repetitions}
 prefs.speed=100
 prefs.guided=true
 const durationFor=kind=>kind==='foot'?lessons.foot.duration*100/prefs.speed:lessons[kind].duration
@@ -77,6 +77,7 @@ function restorePrefs() {
   if (Number.isSafeInteger(stored.cursor) && stored.cursor>=0) prefs.cursor=stored.cursor%prefs.order.length
   if (Number.isInteger(stored.minutes) && stored.minutes>=1 && stored.minutes<=120) prefs.minutes=stored.minutes
   if (Number.isInteger(stored.breakMinutes) && stored.breakMinutes>=1 && stored.breakMinutes<=60) prefs.breakMinutes=stored.breakMinutes
+  if (Number.isInteger(stored.snooze) && stored.snooze>=1 && stored.snooze<=60) prefs.snooze=stored.snooze
   if (typeof stored.sound==='boolean') prefs.sound=stored.sound
   if (typeof stored.reminderSound==='boolean') prefs.reminderSound=stored.reminderSound
   if (reminderVolumes.includes(stored.reminderVolume)) prefs.reminderVolume=stored.reminderVolume
@@ -116,16 +117,32 @@ const next = () => prefs.order[prefs.cursor % prefs.order.length]
 const interval = () => prefs.minutes*60000
 let deadline = Date.now()+interval()
 let held = null
+let focusSpan = null
+let restartAfterNotice = false
+let pending=false
 let meetingUntil=0
 let quiet=false
 let reminderCooldown=0
+function focusedTime(left=held ?? deadline-timerNow()) {
+  return Math.max(0,(focusSpan ?? interval())-left)
+}
+function scheduleFocus(duration=interval(),elapsed=0,restart=false) {
+  deadline=timerNow()+duration
+  if (held!==null) held=duration
+  focusSpan=elapsed+duration
+  restartAfterNotice=restart
+  pending=false
+}
 function restoreTimer(state) {
   if (!state || state.minutes!==prefs.minutes) return
   if (Number.isFinite(state.held) && state.held>=0 && state.held<=7200000) held=state.held
   if (held!==null && Number.isFinite(state.meetingUntil) && state.meetingUntil>0 && state.meetingUntil<=Date.now()+7200000) meetingUntil=state.meetingUntil
   quiet=held!==null && (state.quiet===true || meetingUntil>0)
   const restored=Number.isFinite(state.deadline)?state.deadline+resumeOffset:0
-  if (restored>Date.now()+(state.pausedAt?0:prefs.notice*1000) && restored<=Date.now()+7200000) deadline=restored
+  if (held===null && !(restored>Date.now() && restored<=Date.now()+7200000)) return
+  if (held===null) deadline=restored
+  if (Number.isSafeInteger(state.focusSpan) && state.focusSpan>0) focusSpan=state.focusSpan
+  restartAfterNotice=state.restartAfterNotice===true
 }
 restoreTimer(savedClock)
 function working(date=new Date(),hours=prefs.hours) {
@@ -143,20 +160,19 @@ function projecting(active) {
   presenting=active
   if (!active) skipMissedReminders()
   if (active && session) finish('skip')
-  if (!active && held===null && !pausedAt) deadline=Date.now()+interval()
+  if (!active && held===null && !pausedAt) scheduleFocus()
   home();notify()
 }
 let session = null
 let warning = false
-let pending=false
 let displayedDay = day()
 const remaining = () => Math.ceil(Math.max(0,held ?? deadline-timerNow())/1000)
 function notify() {
-  try {localStorage.setItem(timerKey,JSON.stringify({minutes:prefs.minutes,held,deadline,meetingUntil,quiet,pausedAt}))} catch {storageIssue=true}
+  try {localStorage.setItem(timerKey,JSON.stringify({minutes:prefs.minutes,held,deadline,meetingUntil,quiet,pausedAt,focusSpan,restartAfterNotice}))} catch {storageIssue=true}
   send('schedule',{
     deadline:held===null && !outside && !pausedAt && !presenting ? deadline : 0,
     meetingUntil,outside,manualHold:held!==null,reminderAt:nextReminderTime(),
-    notice:prefs.notice,snooze:prefs.snooze,lesson:lessons[next()].name,
+    notice:prefs.notice,snooze:prefs.snooze,lesson:lessons[next()].name,nextFocus:restartAfterNotice?prefs.minutes:0,
     detectMeetings:prefs.detectMeetings,idleMinutes:prefs.idleMinutes
   })
 }
@@ -234,7 +250,7 @@ const valley=`<svg class="valley" aria-hidden="true" viewBox="0 0 640 240" prese
 function home() {
   displayedDay=day()
   warning=!outside && !pausedAt && !presenting && held===null && remaining()<=prefs.notice
-  const controls=warning?`<button class="capsule" data-act="later">推迟 ${prefs.snooze} 分钟</button>`:button('hold',held===null?'pause':'play',held===null?'暂停':'继续')
+  const controls=warning?`<button class="capsule" data-act="later" aria-label="拒绝本次预告，推迟 ${prefs.snooze} 分钟">拒绝 · +${prefs.snooze} 分钟</button>`:button('hold',held===null?'pause':'play',held===null?'暂停':'继续')
   app.innerHTML=`<section class="panel"><div class="row"><div class="line title"><svg class="logo" viewBox="0 0 40 40"><use href="#logo"/></svg>间奏 · Interlude</div><div class="actions">${button('help','help','使用指南')}${soundButton()}${button('settings','settings','设置')}${bridge?button('closePanel','close','收起'):''}</div></div>
   <div class="work"><div class="row"><span class="dim">${meetingUntil?'免打扰至 '+new Date(meetingUntil).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):quiet?'免打扰中':held!==null?'专注已暂停':warning?'间奏即将开始':'距离下次间奏'} · ${lessons[next()].name}</span><button data-act="meeting">${icon('clock')}免打扰</button></div><div class="row"><div class="line"><span id="time" class="time"></span>${controls}</div><button class="glass" data-act="start">${icon('play')}立即休息</button></div><div class="bar"><div id="bar"></div></div></div>
   <div class="row label"><span>选择工位微练</span><button data-act="settings">专注 ${prefs.minutes} 分钟 · 休息 ${prefs.breakMinutes} 分钟${icon('right')}</button></div>
@@ -247,7 +263,9 @@ function home() {
   work.insertAdjacentHTML('afterbegin',valley)
   work.classList.toggle('quiet',held!==null || presenting || outside || !!pausedAt)
   work.classList.toggle('notice',warning)
-  if (warning) work.querySelector('[data-act=start]').textContent='现在开始'
+  if (restartAfterNotice && held===null) {
+    work.querySelector('.dim').textContent=`${warning?'即将开始':'距下一轮'} · ${prefs.minutes} 分钟专注`
+  } else if (warning) work.querySelector('[data-act=start]').textContent='现在开始'
   if (held===null && !outside && !presenting && !pausedAt) app.querySelector(`[data-act=${next()}] .tile`).insertAdjacentHTML('afterend','<span class="nextMark">下一项</span>')
   showTime()
   if (!bridge) app.querySelector('.tail span.dim').textContent='仅覆盖此页'
@@ -272,7 +290,7 @@ function home() {
 }
 function showTime() {
   byId('time').textContent=presenting?'投屏中':outside && held===null?'休息中':clock(remaining())
-  byId('bar').style.width=Math.max(0,100-remaining()*100000/interval())+'%'
+  byId('bar').style.width=Math.max(0,100-remaining()*100000/(focusSpan ?? interval()))+'%'
   document.title=`间奏 · ${held===null?byId('time').textContent:'暂停'}`
 }
 function dialog(title,content) {
@@ -296,7 +314,7 @@ function releasePending() {
   if (!pending || modal.open || session || (!bridge && document.hidden)) return
   pending=false
   if (held===null && !pausedAt && deadline<=Date.now()) {
-    deadline=Date.now()+(prefs.notice+1)*1000
+    scheduleFocus(prefs.notice*1000,focusedTime(),restartAfterNotice)
     home();notify()
   }
 }
@@ -410,12 +428,12 @@ function settings() {
     <div id="tabTempo" class="sheet" hidden><div class="group">${picker('speed','勾脚速度','%')}</div><p class="hint">常规为 100 拍。休息设为 1 分钟时，改练前 50 拍，留出放松时间。</p><div class="group"><label class="row">远眺时跟随呼吸节奏<input type="checkbox" id="guided" ${prefs.guided?'checked':''}></label></div><p class="hint">关闭后按自然节奏远眺 20 秒，只保留结束铃声。静音优先。</p></div>
     <div id="tabHours" class="sheet" hidden><div class="group"><label class="row">限定提醒时段<input type="checkbox" id="limited" ${prefs.hours.enabled?'checked':''}></label>
     <label class="row">开始<input type="time" id="fromHour" value="${prefs.hours.start}"></label><label class="row">结束<input type="time" id="toHour" value="${prefs.hours.end}"></label><label class="row">仅周一至周五<input type="checkbox" id="weekdays" ${prefs.hours.weekdays?'checked':''}></label></div><p class="hint">支持跨午夜，按开始日计算。时段外仍可手动训练。</p></div>
-    <div id="tabClock" class="sheet"><div class="group"><label class="row">专注时长<span class="line"><input type="number" id="minutes" min="1" max="120" required value="${prefs.minutes}"> 分钟</span></label>
+    <div id="tabClock" class="sheet"><div class="group"><label class="row">专注时长<span class="dim" id="focusHint"></span><span class="line"><input type="number" id="minutes" min="1" max="120" aria-label="专注时长" aria-describedby="focusHint" required value="${prefs.minutes}"> 分钟</span></label>
     <div class="row presets" data-field="minutes">${[15,20,25,45,60].map(value=>`<button data-act="preset${value}">${value}</button>`).join('')}</div></div>
     <div class="group"><label class="row">休息总时长<span class="line"><input type="number" id="breakMinutes" min="1" max="60" required value="${prefs.breakMinutes}"> 分钟</span></label>
     <div class="row presets" data-field="breakMinutes">${[1,3,5,10,15].map(value=>`<button data-act="restPreset${value}">${value}</button>`).join('')}</div></div>
     <p class="hint" id="breakHint">包含准备和训练，剩余时间留给自由休息。</p>
-    <div class="group">${picker('notice','提前预告','秒')}${picker('snooze','推迟休息','分钟')}</div></div>
+    <div class="group">${picker('notice','提前预告','秒')}<label class="row">拒绝后推迟<span class="line"><input type="number" id="snooze" min="1" max="60" required value="${prefs.snooze}"> 分钟</span></label></div></div>
     <div id="tabLessons" class="sheet" hidden><div class="group">${Object.entries(lessons).map(lessonRow).join('')}</div>
     <div class="group"><label class="row">节拍与结束音<input id="sound" type="checkbox" ${prefs.sound?'checked':''}></label><div class="row"><span class="dim">跟随系统音量</span><button data-act="listen">${icon('play')}试听</button></div></div></div>
     <div class="actions"><span class="hint" id="about" role="alert"></span><button data-act="close">取消</button><button class="save" data-act="save">完成</button></div>`)
@@ -437,11 +455,21 @@ function settings() {
   }
   byId('limited').onchange()
 }
+function updateFocusHint() {
+  const hint=byId('focusHint')
+  if (!hint) return
+  const target=byId('minutes').valueAsNumber
+  const left=target*60000-focusedTime()
+  const editing=!outside && !presenting && byId('minutes').validity.valid && target!==prefs.minutes
+  const text=!editing?'':left<=0?'预告后重新专注':`还剩 ${clock(Math.ceil(left/1000))}`
+  if (hint.textContent!==text) hint.textContent=text
+}
 function markDuration() {
   for(const control of modal.querySelectorAll('.presets button')) {
     control.setAttribute('aria-pressed',Number(control.textContent)===byId(control.parentElement.dataset.field).valueAsNumber)
   }
   const short=byId('breakMinutes').valueAsNumber===1
+  updateFocusHint()
   byId('breakHint').textContent=short?'准备和训练都算在内，勾脚缩短为 50 拍。':'包含准备和训练，剩余时间留给自由休息。'
   byId('footDesc').textContent=short?'50 拍':'100 拍'
 }
@@ -465,20 +493,26 @@ function applySettings() {
   if (!byId('breakMinutes').validity.valid) {
     selectTab('tabClock');byId('breakMinutes').focus();byId('about').textContent='休息请填 1 到 60 的整数';return
   }
+  if (!byId('snooze').validity.valid) {
+    selectTab('tabClock');byId('snooze').focus();byId('about').textContent='推迟请填 1 到 60 的整数';return
+  }
   const order=Array.from(modal.querySelectorAll('[name=kind]:checked'),field=>field.value)
   if (!order.length) {selectTab('tabLessons');byId('about').textContent='请至少选择一项训练';return}
   if (order.join()!==prefs.order.join()) prefs.cursor=0
   const minutes=Number(byId('minutes').value)
   prefs.guided=byId('guided').checked
   for (const key of Object.keys(choices)) prefs[key]=Number(byId(key).value)
-  const changed=minutes!==prefs.minutes || outside===working(new Date(),hours)
+  const changed=minutes!==prefs.minutes
+  const elapsed=focusedTime()
+  const wasOutside=outside
   prefs.hours=hours.enabled?hours:{...prefs.hours,enabled:false}
   if (outside && working()) skipMissedReminders()
   outside=!working()
-  Object.assign(prefs,{order,minutes,breakMinutes:byId('breakMinutes').valueAsNumber,sound:byId('sound').checked})
-  if (changed) {
-    deadline=timerNow()+interval()
-    if (held!==null) held=interval()
+  Object.assign(prefs,{order,minutes,breakMinutes:byId('breakMinutes').valueAsNumber,snooze:byId('snooze').valueAsNumber,sound:byId('sound').checked})
+  if (wasOutside!==outside || (changed && (outside || presenting))) scheduleFocus()
+  else if (changed) {
+    const left=interval()-elapsed
+    scheduleFocus(left>0?left:prefs.notice*1000,elapsed,left<=0)
   }
   save()
   modal.close()
@@ -1103,10 +1137,19 @@ function finish(result) {
   document.body.className=''
   delete app.dataset.kind
   const resume=result==='skip' && !completed && previous>prefs.notice*1000
-  deadline=timerNow()+(result==='later'?prefs.snooze*60000:resume?previous:interval())
+  if (result==='later') scheduleFocus(prefs.snooze*60000,focusedTime(previous))
+  else if (resume) deadline=timerNow()+previous
+  else if (held===null) scheduleFocus()
   home()
   if (wasLocked) send('unlock')
   notify()
+}
+function declineNotice(expectedDeadline) {
+  if (session || pausedAt || presenting || outside || held!==null || expectedDeadline!==deadline) return
+  const left=deadline-timerNow()
+  if (left<=0 || left>prefs.notice*1000) return
+  scheduleFocus(prefs.snooze*60000,focusedTime(left),restartAfterNotice)
+  home();notify()
 }
 function act(action,control) {
   if (action==='sound') {
@@ -1122,6 +1165,7 @@ function act(action,control) {
     else home()
     return
   }
+  if (action==='later' && !session) return declineNotice(deadline)
   if (action==='later' || action==='skip') return finish(action)
   if (session) {
     if (action==='resume' && session.paused!==null) pause()
@@ -1169,7 +1213,9 @@ function act(action,control) {
     if (held===null) held=Math.max(0,deadline-timerNow())
     else {
       if (quiet) skipMissedReminders()
-      deadline=timerNow()+Math.max(held,(prefs.notice+1)*1000);held=null;meetingUntil=0;quiet=false
+      const duration=quiet || !held?Math.max(held,prefs.notice*1000):held
+      scheduleFocus(duration,focusedTime(),restartAfterNotice)
+      held=null;meetingUntil=0;quiet=false
     }
     home()
     notify()
@@ -1177,10 +1223,11 @@ function act(action,control) {
 }
 function tick(nativeWake=false) {
   if (session || presenting) return
+  if (modal.open) updateFocusHint()
   if (outside===working()) {
     outside=!outside
     if (!outside) skipMissedReminders()
-    deadline=timerNow()+interval()
+    if (held===null) scheduleFocus()
     home();notify()
   }
   if (meetingUntil && Date.now()>=meetingUntil) {act('hold');return}
@@ -1191,7 +1238,10 @@ function tick(nativeWake=false) {
   const left=remaining()
   if (left===0) {
     if (modal.open || (!bridge && document.hidden)) {pending=true;return}
-    if (!bridge || nativeWake) start(next())
+    if (!bridge || nativeWake) {
+      if (restartAfterNotice) {scheduleFocus();home();notify()}
+      else start(next())
+    }
     return
   }
   if (warning!==(left<=prefs.notice)) home()

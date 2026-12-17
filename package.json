@@ -2,9 +2,9 @@
   "name": "interlude-macos",
   "private": true,
   "scripts": {
-    "test": "node --check app.js && node check.cjs",
-    "build": "bash build.sh",
-    "release": "bash release.sh"
+    "test": "node --check src/web/app.js && node tests/check.cjs",
+    "build": "bash scripts/build.sh",
+    "release": "bash scripts/release.sh"
   },
   "devDependencies": {
     "playwright": "1.58.0"

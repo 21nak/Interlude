@@ -77,6 +77,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private let notice = NSTextField(labelWithString: "")
     private let noticeDetail = NSTextField(labelWithString: "")
     private var noticeSeconds = 15
+    private var nextFocus = 0
     private let snoozeButton = NSButton()
     private let green = NSColor(srgbRed: 19/255, green: 23/255, blue: 37/255, alpha: 1)
     private var entry: URL { Bundle.main.url(forResource: "index", withExtension: "html")! }
@@ -175,6 +176,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         syncLoginItem()
         position(main)
         main.makeKeyAndOrderFront(nil)
+        if toast.isVisible, let frame = screen?.visibleFrame { positionBanner(toast, in: frame) }
     }
 
     private func position(_ window: NSWindow) {
@@ -286,7 +288,11 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func start() { player.evaluateJavaScript("act('start')") }
     @objc private func hold() { player.evaluateJavaScript("act('hold')") }
-    @objc private func later() { player.evaluateJavaScript("act('later')") }
+    @objc private func declineNotice() {
+        guard !locked, deadline > 0, pauseReason == .none, !mirroring, !outside else { return }
+        toast.orderOut(nil)
+        player.evaluateJavaScript("declineNotice(\(Int(deadline)))")
+    }
     @objc private func skip() {
         guard locked else { return }
         uncover()
@@ -328,18 +334,32 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         view.wantsLayer = true
         view.layer?.cornerRadius = 18
         view.layer?.backgroundColor = green.cgColor
-        notice.frame = NSRect(x: 19, y: 39, width: 220, height: 22)
+        notice.frame = NSRect(x: 17, y: 39, width: 158, height: 22)
         notice.font = .systemFont(ofSize: 15, weight: .semibold)
         notice.textColor = .white
         view.addSubview(notice)
-        noticeDetail.frame = NSRect(x: 19, y: 14, width: 200, height: 20)
+        noticeDetail.frame = NSRect(x: 17, y: 14, width: 158, height: 20)
         noticeDetail.textColor = .white.withAlphaComponent(0.78)
         view.addSubview(noticeDetail)
         snoozeButton.target = self
-        snoozeButton.action = #selector(later)
+        snoozeButton.action = #selector(declineNotice)
         snoozeButton.bezelStyle = .rounded
-        snoozeButton.frame = NSRect(x: 218, y: 19, width: 112, height: 38)
+        snoozeButton.appearance = NSAppearance(named: .darkAqua)
+        snoozeButton.frame = NSRect(x: 178, y: 19, width: 156, height: 38)
         view.addSubview(snoozeButton)
+    }
+
+    private func positionBanner(_ banner: NSPanel, in frame: NSRect) {
+        var origin = NSPoint(x: frame.maxX - banner.frame.width - 20, y: frame.maxY - 16)
+        let bounds = NSRect(x: origin.x, y: origin.y - banner.frame.height, width: banner.frame.width, height: banner.frame.height)
+        if main.isVisible && main.frame.intersects(bounds) {
+            if main.frame.minY - 10 >= frame.minY + banner.frame.height {
+                origin.y = main.frame.minY - 10
+            } else {
+                origin.x = max(frame.minX, main.frame.minX - banner.frame.width - 10)
+            }
+        }
+        banner.setFrameTopLeftPoint(origin)
     }
 
     private var screen: NSScreen? {
@@ -406,11 +426,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         reminderTitle.frame = NSRect(x: 63, y: bottom + 22, width: 188, height: height)
         reminderDetail.frame = NSRect(x: 63, y: bottom, width: 190, height: 17)
         reminderDetail.stringValue = "间奏\(preview ? "预览" : "") · 每 \(minutes) 分钟"
-        var origin = NSPoint(x: frame.maxX - 364, y: frame.maxY - 16)
-        if main.isVisible && main.frame.intersects(NSRect(x: origin.x, y: origin.y - panelHeight, width: 344, height: panelHeight)) {
-            origin.y = max(frame.minY + panelHeight, main.frame.minY - 10)
-        }
-        reminder.setFrameTopLeftPoint(origin)
+        positionBanner(reminder, in: frame)
         reminderExpiry = Date().addingTimeInterval(preview ? 4 : 12)
         if !verifying { reminder.orderFrontRegardless() }
         reminderPulse.start(reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
@@ -475,9 +491,10 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         let seconds = max(0, Int(ceil(deadline/1000 - Date().timeIntervalSince1970)))
         display(deadline == 0 ? "暂停" : String(format: "%02d:%02d", seconds/60, seconds%60))
         if seconds > 0 && seconds <= noticeSeconds, let frame = screen?.visibleFrame {
-            notice.stringValue = "还有 \(seconds) 秒，给自己一段间奏"
+            notice.stringValue = nextFocus > 0 ? "\(seconds) 秒后开始新专注" : "\(seconds) 秒后休息一下"
             if !toast.isVisible && !verifying {
-                toast.setFrameTopLeftPoint(NSPoint(x: frame.maxX-364, y: frame.maxY-16))
+                if reminder.isVisible { dismissReminder() }
+                positionBanner(toast, in: frame)
                 toast.alphaValue = 0
                 toast.orderFrontRegardless()
                 NSAnimationContext.runAnimationGroup { context in
@@ -620,8 +637,9 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             resumeAt = data["meetingUntil"] as? Double ?? 0
             outside = data["outside"] as? Bool ?? false
             noticeSeconds = data["notice"] as? Int ?? 15
-            noticeDetail.stringValue = "间奏 · " + (data["lesson"] as? String ?? "准备休息一下")
-            snoozeButton.title = "推迟 \(data["snooze"] as? Int ?? 5) 分钟"
+            nextFocus = data["nextFocus"] as? Int ?? 0
+            noticeDetail.stringValue = nextFocus > 0 ? "已达目标 · 下一轮 \(nextFocus) 分钟" : "间奏 · " + (data["lesson"] as? String ?? "准备休息一下")
+            snoozeButton.title = "拒绝 · 推迟 \(data["snooze"] as? Int ?? 5) 分钟"
             update()
             if firstLaunch && !verifying && !locked && !backgroundLaunch { showMain() }
         case "setLoginItem":
@@ -683,8 +701,40 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             let now = Date().timeIntervalSince1970 * 1000
             precondition(abs(deadline - now - 378000) < 1000 && abs(reminderAt - now - 64000) < 1000)
             print("PASS: native meeting to idle transition freezes both timers and resumes without reset")
+            previewStep = 34
+            player.evaluateJavaScript("prefs.minutes=60;deadline=Date.now()+600000;settings();byId('minutes').value=30;byId('snooze').value=60;applySettings()")
+        case (34,"schedule"):
+            precondition(nextFocus == 30 && notice.stringValue.contains("专注"))
+            precondition(snoozeButton.title == "拒绝 · 推迟 60 分钟" && snoozeButton.fittingSize.width <= snoozeButton.frame.width)
+            precondition(notice.fittingSize.width <= notice.frame.width && noticeDetail.fittingSize.width <= noticeDetail.frame.width)
+            precondition(notice.frame.maxX < snoozeButton.frame.minX && noticeDetail.frame.maxX < snoozeButton.frame.minX)
+            previewStep = 35
+            snoozeButton.performClick(nil)
+        case (35,"schedule"):
+            precondition(!locked && nextFocus == 30 && abs(deadline - Date().timeIntervalSince1970 * 1000 - 3600000) < 1000)
+            previewStep = 36
+            player.evaluateJavaScript("deadline=Date.now()-1;tick(true)")
+        case (36,"schedule"):
+            precondition(!locked && nextFocus == 0 && abs(deadline - Date().timeIntervalSince1970 * 1000 - 1800000) < 1000)
+            print("PASS: over-target notice, native decline action, 60-minute deferral and new focus without lock")
+            previewStep = 37
+            player.evaluateJavaScript("prefs.minutes=25;prefs.snooze=5;scheduleFocus(15000,interval()-15000);notify()")
+        case (37,"schedule"):
+            precondition(snoozeButton.title == "拒绝 · 推迟 5 分钟" && notice.stringValue.contains("休息"))
+            if let path = ProcessInfo.processInfo.environment["INTERLUDE_NOTICE_PNG"] {
+                let view = toast.contentView!
+                view.layoutSubtreeIfNeeded()
+                let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+            }
+            previewStep = 38
+            snoozeButton.performClick(nil)
+        case (38,"schedule"):
+            precondition(!locked && nextFocus == 0 && abs(deadline - Date().timeIntervalSince1970 * 1000 - 300000) < 1000)
+            print("PASS: native break notice decline and 5-minute deferral")
             previewStep = 33
-            player.evaluateJavaScript("deadline=Date.now()+interval();notify()")
+            player.evaluateJavaScript("scheduleFocus();notify()")
         case (33,"schedule"):
             previewStep = 20
             player.evaluateJavaScript("updateLoginItem('off');byId('loginItem').click()")

@@ -1,8 +1,8 @@
-<p align="center"><img src="Icon.png" alt="间奏应用图标" width="100"></p>
+<p align="center"><img src="src/assets/Icon.png" alt="间奏应用图标" width="100"></p>
 <h1 align="center">间奏 · Interlude</h1>
 <p align="center"><strong>工作有节奏，休息有间奏。</strong><br>一款住在 macOS 菜单栏里的工位微练计时器。</p>
 <p align="center">
-  <a href="https://github.com/1150405396-cpu/Interlude/releases/latest"><strong>下载最新版</strong></a> ·
+  <a href="https://github.com/IdleGoethe/Interlude/releases/latest"><strong>下载最新版</strong></a> ·
   <a href="CHANGELOG.md">版本与升级说明</a> ·
   <a href="docs/RELEASING.md">构建与发布</a>
 </p>
@@ -10,34 +10,49 @@
 专注 25 分钟后，间奏会留给你完整的 5 分钟休息。比如第一轮，先用 3 秒准备，看向远处 20 秒，接下来的 **4 分 37 秒** 可以去倒杯水。回来后，再开始下一轮专注。
 
 <p align="center">
-  <img src="docs/foot.jpg" width="49%" alt="工位勾脚：跟着节拍和光条做动作">
-  <img src="docs/rest.jpg" width="49%" alt="训练结束后进入自由休息，显示本轮剩余时间">
+  <img src="docs/images/foot.jpg" width="49%" alt="工位勾脚：跟着节拍和光条做动作">
+  <img src="docs/images/rest.jpg" width="49%" alt="训练结束后进入自由休息，显示本轮剩余时间">
 </p>
 
 ## 第一次使用
 
-1. **安装。** 需要 macOS 14 或更高版本。在 [Releases](https://github.com/1150405396-cpu/Interlude/releases) 下载同一版本的 `Interlude-X.Y.Z-Universal.dmg` 和 `SHA256SUMS`，适用于 Apple 芯片和 Intel Mac。无需安装 Node.js 或其他运行环境。
+1. **安装。** 需要 macOS 14 或更高版本。在 [Releases](https://github.com/IdleGoethe/Interlude/releases) 下载同一版本的 `Interlude-X.Y.Z-Universal.dmg` 和 `SHA256SUMS`，适用于 Apple 芯片和 Intel Mac。无需安装 Node.js 或其他运行环境。
 2. **校验。** 在这两个文件所在的目录运行 `shasum -a 256 -c SHA256SUMS`，确认文件名对应且结果为 `OK`。打开磁盘映像，将「间奏」拖到「应用程序」，推出映像。
 3. **找到图标。** 从「应用程序」打开间奏。它不占用程序坞，点菜单栏的心电波图标打开面板，右键查看版本、暂停专注或退出。如需登录时自动运行，打开面板底部的「开机自启」。
 4. **试一次。** 点「立即休息」开始下一项，或直接点一个动作。按 `Esc` 可随时返回桌面；全屏遮罩不会锁定系统账户，离开工位仍请使用 macOS 锁屏。
 
-> 首版采用临时签名，未经 Apple 公证。若提示无法验证开发者，请先核对可信来源和校验值，再按[安装说明](docs/安装说明.txt)操作。若文件损坏、校验失败或系统提示存在恶意软件，请停止安装。无需关闭系统安全功能。
+> 目前采用临时签名，未经 Apple 公证。若提示无法验证开发者，请先核对可信来源和校验值，再按[安装说明](docs/安装说明.txt)操作。若文件损坏、校验失败或系统提示存在恶意软件，请停止安装。无需关闭系统安全功能。
 
 ## 设置你的节奏
 
 <p align="center">
-  <img src="docs/panel.png" width="32%" alt="菜单栏面板：专注倒计时和五项微练">
-  <img src="docs/quiet.png" width="32%" alt="免打扰：会议、无操作和手动暂停">
-  <img src="docs/reminders.png" width="32%" alt="自定义提醒：内容、间隔、开关与音量">
+  <img src="docs/images/panel.png" width="32%" alt="菜单栏面板：专注倒计时和五项微练">
+  <img src="docs/images/quiet.png" width="32%" alt="免打扰：会议、无操作和手动暂停">
+  <img src="docs/images/reminders.png" width="32%" alt="自定义提醒：内容、间隔、开关与音量">
 </p>
 
 | 想做什么 | 在哪里设置 |
 | --- | --- |
 | 改成每 45 分钟休息 3 分钟 | 齿轮 → 计时。专注可设 1–120 分钟，休息总时长 1–60 分钟，包含准备、跟练和自由休息。 |
-| 给手头的事收尾 | 提前 5、10、15 或 30 秒预告。预告或休息时可推迟 1、3、5、10 或 15 分钟。 |
+| 给手头的事收尾 | 齿轮 → 计时。可提前 5、10、15 或 30 秒预告。「拒绝后推迟」可填 1–60 分钟，默认 5 分钟。 |
 | 只在上班时提醒 | 齿轮 → 工作时段。可只选周一到周五；跨午夜时按开始日计算。时段外仍能手动跟练。 |
 | 只轮换喜欢的动作 | 齿轮 → 训练。至少保留一项。节拍与结束音跟随系统输出音量，支持试听与静音。 |
 | 查看本周练过什么 | 点击「今日休息」。仅保留最近 7 天完整播放的训练，可关闭记录或清空。 |
+
+### 临时推迟，或调整这一轮
+
+<p><img src="docs/images/notice.png" width="344" alt="休息预告：拒绝并推迟 5 分钟"></p>
+
+**只想多用几分钟？** 在预告弹窗里点击「拒绝 · 推迟 5 分钟」，从点击时起重新倒计时 5 分钟，到点前还会预告。再次拒绝仍按同样时长推迟，不改变以后每轮的专注目标。休息画面的「推迟」使用同一设置。
+
+**想改专注目标？** 在「设置 → 计时」输入新时长，输入框旁会预览结果。比如原定 60 分钟：
+
+- 已专注 20 分钟，改成 50 分钟，继续倒计时 **30 分钟**。暂停、离席和会议期间不计入已专注时间。
+- 已专注 50 分钟，改成 30 分钟，新目标已经达到。先显示完整预告，再直接开始新一轮 **30 分钟专注**。正常计时到点仍然进入休息。
+
+<details><summary>查看计时设置示例</summary>
+<p><img src="docs/images/timer.png" width="356" alt="目标改为 50 分钟，预览还剩 30 分钟；拒绝后推迟 5 分钟"></p>
+</details>
 
 ### 五项工位微练
 
@@ -60,7 +75,7 @@
 
 ### 喝水和其他小提醒
 
-<p><img src="docs/reminder.png" width="344" alt="带有流动心电波的喝水提醒示例"></p>
+<p><img src="docs/images/reminder.png" width="344" alt="带有流动心电波的喝水提醒示例"></p>
 
 默认每 40 分钟提醒喝水。点面板右下角「提醒」可添加、停用或删除提醒，每条独立计时，最多 6 条，每条 1–24 字、间隔 1–720 分钟。点击「试一下」预览心电波和提示音。提醒音效及音量独立于训练静音开关。
 
@@ -68,9 +83,18 @@
 
 间奏在本机运行，无需注册。偏好、提醒和训练记录存放在本机。离席检测只使用距离上次输入的时间；会议判断不录音、不截屏，不依赖窗口标题、聊天内容或日历授权。
 
-首版没有自动更新。升级前先看[各版本的安装与升级说明](CHANGELOG.md)，右键菜单栏图标退出，备份当前应用，再安装新版本。不要同时启动两份应用。私有仓库的下载链接需要访问权限；分享给朋友可直接发送对应的 DMG 和校验文件，无需分享 GitHub 账号。
+目前需要手动更新。升级前先看[各版本的安装与升级说明](CHANGELOG.md)，右键菜单栏图标退出，备份当前应用，再安装新版本。不要同时启动两份应用。私有仓库的下载链接需要访问权限；分享给朋友可直接发送对应的 DMG 和校验文件，无需分享 GitHub 账号。
 
 ## 从源码运行
+
+| 目录 | 内容 |
+| --- | --- |
+| [src/macos](src/macos) | Swift 原生窗口、菜单栏、活动检测和应用配置 |
+| [src/web](src/web) | 计时逻辑、设置面板、训练画面与音效 |
+| [src/assets](src/assets) | 应用图标 |
+| [scripts](scripts) | 通用构建、提示音生成、版本校验和打包 |
+| [tests](tests) | Playwright 回归场景 |
+| [docs](docs) | 安装说明、发布流程和功能截图 |
 
 开发环境：macOS 14+、带 Swift 6 的 Xcode 命令行工具、Node.js 22+ 和 npm。在有图形会话的 Mac 上执行：
 

@@ -1,18 +1,18 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")"
-version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+cd "$(dirname "$0")/.."
+version=$(plutil -extract CFBundleShortVersionString raw src/macos/Info.plist)
 name="Interlude-$version-Universal.dmg"
 output="$PWD/dist"
 mkdir -p "$output"
 work=$(mktemp -d "$output/.release.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-node notes.cjs "$version" > "$work/RELEASE.md"
-bash build.sh
+node scripts/notes.cjs "$version" > "$work/RELEASE.md"
+bash scripts/build.sh
 app="$output/间奏.app"
 "$app/Contents/MacOS/Interlude" --verify
-node --check app.js
-node check.cjs "$app/Contents/Resources/index.html"
+node --check src/web/app.js
+node tests/check.cjs "$app/Contents/Resources/index.html"
 mkdir "$work/image"
 ditto --noextattr --noacl "$app" "$work/image/间奏.app"
 ln -s /Applications "$work/image/Applications"

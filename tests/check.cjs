@@ -199,8 +199,125 @@ scenario('正在编辑时不打断，关闭后重新预告',async({inspect,click
   await click('close');await page.waitForFunction(()=>remaining()>14)
   assert.equal(await inspect(()=>prefs.minutes),25)
 })
+scenario('60 分钟已专注 20 分钟，改成 50 分钟还剩 30 分钟，继续调整保留秒数',async({page,inspect,click})=>{
+  await inspect(()=>{
+    window.now=Date.now();Date.now=()=>window.now
+    prefs.minutes=60;deadline=now+40*60000;home()
+  })
+  const due=await inspect(()=>prefs.reminders[0].due)
+  await click('settings');await page.fill('#minutes','50');await click('save')
+  assert.deepEqual(await inspect(()=>[byId('time').textContent,remaining(),warning,session,prefs.reminders[0].due]),['30:00',1800,false,null,due])
+  await inspect(()=>{window.now+=37350})
+  await click('settings');await click('preset60');await click('save')
+  assert.equal(await inspect(()=>deadline-now),40*60000-37350)
+  await click('settings');await click('preset25');await click('close')
+  assert.equal(await inspect(()=>deadline-now),40*60000-37350)
+})
+scenario('0.1.0 计时和提醒升级，改时长后仍保持精确进度',async({page,inspect,click})=>{
+  await inspect(()=>{
+    localStorage.setItem('interlude-v1',JSON.stringify({minutes:60,breakMinutes:8,snooze:3,reminders:[{text:'走一走',enabled:true,minutes:35}]}))
+    localStorage.setItem('interlude-clock-v1',JSON.stringify({minutes:60,held:null,deadline:Date.now()+2400000,meetingUntil:0,quiet:false,pausedAt:0}))
+  })
+  await page.reload();await click('settings');await page.fill('#minutes','50');await click('save')
+  assert.deepEqual(await inspect(()=>[remaining(),prefs.breakMinutes,prefs.snooze,prefs.reminders[0].text]),[1800,8,3,'走一走'])
+})
+scenario('新目标还差几秒时预览会走时，保存不扩充倒计时，到点进入正常休息',async({inspect})=>{
+  assert.deepEqual(await inspect(()=>{
+    let now=Date.now();Date.now=()=>now
+    prefs.minutes=60;deadline=now+40*60000+7000;settings();byId('minutes').value=20;markDuration()
+    const first=byId('focusHint').textContent
+    now+=3000;tick();const second=byId('focusHint').textContent
+    applySettings();const preview=[remaining(),warning]
+    now+=4000;tick(true)
+    return [first,second,...preview,session?.kind]
+  }),['还剩 00:07','还剩 00:04',4,true,'eye'])
+})
+scenario('同一轮可再次拒绝，每次只推迟指定时长，过期操作不打断休息',async({inspect})=>{
+  assert.deepEqual(await inspect(()=>{
+    let now=Date.now();Date.now=()=>now
+    deadline=now+15000;prefs.snooze=1;home();act('later')
+    const first=remaining()
+    now+=45000;tick();const second=deadline;declineNotice(second)
+    const deferred=remaining()
+    now+=60000;tick(true);declineNotice(second)
+    return [first,deferred,session?.kind]
+  }),[60,60,'eye'])
+})
+scenario('已专注 50 分钟改为 30 分钟，完整预告后直接开始 30 分钟专注，下一次正常休息',async({page,click,inspect})=>{
+  await inspect(()=>{
+    window.now=Date.now();Date.now=()=>window.now
+    prefs.minutes=60;deadline=now+10*60000;home()
+  })
+  await click('settings');await page.fill('#minutes','30');await page.selectOption('#notice','10');await click('save')
+  assert.deepEqual(await inspect(()=>[warning,remaining(),session]),[true,10,null])
+  assert.match(await page.locator('.work .dim').innerText(),/专注/)
+  assert.deepEqual(await inspect(()=>{
+    window.now+=9999;tick(true)
+    const before=[remaining(),session]
+    window.now+=1;tick(true)
+    return [...before,remaining(),warning,session,today().length,next()]
+  }),[1,null,1800,false,null,0,'eye'])
+  assert.equal(await inspect(()=>{window.now+=1800000;tick(true);return session?.kind}),'eye')
+})
+scenario('刚好达到目标时预告，预告期间改长可继续原进度',async({inspect})=>{
+  assert.deepEqual(await inspect(()=>{
+    let now=Date.now();Date.now=()=>now
+    prefs.minutes=60;deadline=now+40*60000
+    settings();byId('minutes').value=20;applySettings()
+    const before=[warning,remaining()]
+    now+=5000;settings();byId('minutes').value=45;applySettings()
+    return [...before,warning,remaining(),session]
+  }),[true,15,false,1495,null])
+})
+scenario('手动暂停和会中改时长只计算实际专注，恢复才开始超时预告',async({inspect})=>{
+  assert.deepEqual(await inspect(()=>{
+    let now=Date.now();Date.now=()=>now
+    prefs.minutes=60;deadline=now+40*60000;act('hold');now+=3600000
+    settings();byId('minutes').value=50;applySettings()
+    const manual=[held,remaining(),warning]
+    act('hold');setActivity('meeting');now+=3600000
+    settings();byId('minutes').value=15;applySettings()
+    const meeting=[remaining(),warning,session]
+    now+=3600000;setActivity('')
+    const notice=[remaining(),warning]
+    now+=15000;tick(true)
+    return [...manual,...meeting,...notice,remaining(),session]
+  }),[1800000,1800,false,15,false,null,15,true,900,null])
+})
+scenario('拒绝时长可填 1–60 分钟，越界不保存，预告可拒绝且不重置提醒',async({page,inspect,click})=>{
+  await click('settings')
+  for(const invalid of ['0','61','1.5','']) {
+    await page.fill('#snooze',invalid);await click('save')
+    assert.equal(await inspect(()=>modal.open && prefs.snooze===5),true)
+  }
+  await page.fill('#snooze','7');await click('save');await page.reload()
+  const due=await inspect(()=>{deadline=Date.now()+12000;tick();return prefs.reminders[0].due})
+  assert.match(await page.locator('[data-act=later]').innerText(),/拒绝.*7/)
+  await click('later')
+  assert.deepEqual(await inspect(()=>[remaining(),prefs.snooze,warning,session,prefs.reminders[0].due]),[420,7,false,null,due])
+})
+scenario('原生拒绝不关闭编辑框，旧预告重复点击无效，推迟后调整仍保留已专注时间',async({inspect})=>{
+  assert.deepEqual(await inspect(()=>{
+    let now=Date.now();Date.now=()=>now
+    prefs.minutes=60;deadline=now+10000;home();settings();byId('minutes').value=70
+    const original=deadline
+    declineNotice(original);now+=10000;declineNotice(original)
+    const deferred=[remaining(),modal.open,byId('minutes').value]
+    applySettings()
+    return [...deferred,remaining(),session]
+  }),[290,true,'70',600,null])
+})
+scenario('超时预告拒绝后仍按新目标开始专注，重启不丢失计划',async({inspect,page})=>{
+  await inspect(()=>{
+    prefs.minutes=60;deadline=Date.now()+600000
+    settings();byId('minutes').value=30;applySettings();act('later')
+  })
+  await page.reload()
+  assert.equal(await inspect(()=>remaining()),300)
+  assert.deepEqual(await inspect(()=>{deadline=Date.now()-1;tick(true);return [remaining(),session,today().length]}),[1800,null,0])
+})
 scenario('面板与训练页都按设定时间推迟',async({page,inspect,click})=>{
-  await click('settings');await page.selectOption('#notice','30');await page.selectOption('#snooze','10');await click('save')
+  await click('settings');await page.selectOption('#notice','30');await page.fill('#snooze','10');await click('save')
   await inspect(()=>{deadline=Date.now()+25000;tick()});await click('later')
   assert.equal(await inspect(()=>remaining()),600)
   await click('eye');await click('later');assert.equal(await inspect(()=>remaining()),600)
@@ -512,7 +629,7 @@ scenario('预览使用当前提醒音量，保存不重置计时，静音独立�
 })
 async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
-  const entry=pathToFileURL(path.resolve(__dirname,process.argv[2] || 'index.html')).href
+  const entry=pathToFileURL(process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname,'../src/web/index.html')).href
   const errors=[]
   try {
     for (const item of scenarios){
