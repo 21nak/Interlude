@@ -31,7 +31,7 @@
 未覆盖的系统、设备或使用场景，以及用户可以采取的替代做法。
 ```
 
-3. 按 [README](../README.md) 安装开发依赖，确认 `npm test` 通过，提交并推送到 `main`。每次推送自动触发 [Windows desktop](../.github/workflows/windows.yml)。Windows Server 2022 运行器会编译 x64 应用、制作当前用户安装包、静默安装、比对文件、用 WebView2 跑 `--verify`、卸载。任一步失败都不上传安装包。工作流只有读取仓库权限，不发布 Release。
+3. 按 [README](../README.md) 安装开发依赖，确认 `npm test` 通过，提交并推送到 `main`。每次推送自动触发 [Windows desktop](../.github/workflows/windows.yml)。Windows Server 2022 运行器会编译 x64 应用、制作当前用户安装包，验证存在同名运行标记时仍可首次安装、主程序被占用时阻止覆盖与卸载、解除占用后能重装，再比对文件、用 WebView2 跑 `--verify`、卸载。任一步失败都不上传安装包。工作流只有读取仓库权限，不发布 Release。
 
 4. 在 Mac 上检查 `gh auth status`、`git remote -v`、`git status -sb`，核对仓库、账号和可见性。`gh` 只用于维护者构建及发布，用户端不需要。等待同一提交的 Windows 构建通过，再在干净工作区执行：
 

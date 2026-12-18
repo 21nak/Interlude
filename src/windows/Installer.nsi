@@ -24,12 +24,17 @@ VIAddVersionKey "LegalCopyright" "IdleGoethe"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-!macro CheckRunning
-  System::Call 'kernel32::OpenMutexW(i 0x00100000, i 0, w "Local\Interlude.Desktop") p.r0'
-  ${If} $0 != 0
-    System::Call 'kernel32::CloseHandle(p r0)'
-    MessageBox MB_OK|MB_ICONEXCLAMATION "请先右键点击系统托盘的间奏图标，选择「退出间奏」，再重试。" /SD IDOK
-    Abort
+!macro CheckInstalledFile
+  checkFile:
+  ${If} ${FileExists} "$INSTDIR\Interlude.exe"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\Interlude.exe" a
+    ${If} ${Errors}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "无法写入 $INSTDIR\Interlude.exe。$\r$\n$\r$\n如果间奏正在运行，请右键点击任务栏右下角的间奏图标，选择「退出间奏」后点「重试」。如果已经退出，请检查文件是否被占用或只读。" /SD IDCANCEL IDRETRY checkFile
+      SetErrorLevel 32
+      Abort
+    ${EndIf}
+    FileClose $0
   ${EndIf}
 !macroend
 
@@ -45,15 +50,14 @@ Function .onInit
     MessageBox MB_OK|MB_ICONSTOP "请先安装 Microsoft .NET Framework 4.8 或更高版本。" /SD IDOK
     Abort
   ${EndIf}
-  !insertmacro CheckRunning
 FunctionEnd
 
 Function un.onInit
   SetRegView 64
-  !insertmacro CheckRunning
 FunctionEnd
 
 Section "Interlude"
+  !insertmacro CheckInstalledFile
   SetOutPath "$INSTDIR"
   File /r ".build\windows\app\*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -68,6 +72,7 @@ Section "Interlude"
 SectionEnd
 
 Section "Uninstall"
+  !insertmacro CheckInstalledFile
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Interlude"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   Delete "$SMPROGRAMS\间奏 · Interlude.lnk"

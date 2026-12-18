@@ -39,8 +39,24 @@ if ($VerifyInstall) {
     if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Install verification requires a clean CI runner' }
     $installed = "$env:LOCALAPPDATA\Programs\Interlude"
     if (Test-Path $installed) { throw 'Refusing to replace an existing installation' }
-    $setup = Start-Process $installer -ArgumentList '/S' -PassThru -Wait
-    if ($setup.ExitCode) { throw "Setup failed: $($setup.ExitCode)" }
+    $executable = Join-Path $installed 'Interlude.exe'
+    $legacyMarker = [System.Threading.Mutex]::new($false, 'Local\Interlude.Desktop')
+    try {
+        $setup = Start-Process $installer -ArgumentList '/S' -PassThru -Wait
+        if ($setup.ExitCode -or !(Test-Path $executable)) { throw "First install with unrelated marker failed: $($setup.ExitCode)" }
+        $before = (Get-FileHash $executable).Hash
+        $lock = [System.IO.File]::Open($executable, 'Open', 'Read', 'Read')
+        try {
+            $blocked = Start-Process $installer -ArgumentList '/S' -PassThru -Wait
+            if ($blocked.ExitCode -ne 32) { throw "Expected locked setup to stop, got $($blocked.ExitCode)" }
+            $blocked = Start-Process "$installed/Uninstall.exe" -ArgumentList "/S _?=$installed" -PassThru -Wait
+            if ($blocked.ExitCode -ne 32) { throw "Expected locked uninstall to stop, got $($blocked.ExitCode)" }
+        } finally { $lock.Dispose() }
+        if ((Get-FileHash $executable).Hash -ne $before -or !(Test-Path "$installed/web/app.js")) { throw 'Blocked operation altered the installation' }
+        $retry = Start-Process $installer -ArgumentList '/S' -PassThru -Wait
+        if ($retry.ExitCode) { throw "Reinstall after unlock failed: $($retry.ExitCode)" }
+        Write-Host 'PASS: first install with unrelated marker, locked upgrade and uninstall, retry after unlock'
+    } finally { $legacyMarker.Dispose() }
     Get-ChildItem $app -File -Recurse | ForEach-Object {
         $copy = Join-Path $installed ($_.FullName.Substring($app.Length + 1))
         if ((Get-FileHash $copy).Hash -ne (Get-FileHash $_.FullName).Hash) { throw "Mismatch: $copy" }

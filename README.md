@@ -24,6 +24,8 @@
 | Windows 10 / 11 x64 | `Interlude-X.Y.Z-Windows-x64.exe` | 运行安装程序，从开始菜单打开「间奏」。点任务栏右下角的心电波图标，找不到时展开隐藏图标。需要 .NET Framework 4.8 和新版 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。 |
 | macOS 14+（Apple 芯片 / Intel） | `Interlude-X.Y.Z-Universal.dmg` | 将间奏拖到「应用程序」，推出映像后打开。点屏幕上方菜单栏的心电波图标，不占用程序坞。 |
 
+如果 Windows `0.2.0` 安装器在首次安装时提示「请先退出间奏」，请关闭旧安装器，从[最新发布页](https://github.com/IdleGoethe/Interlude/releases/latest)下载 `0.2.1` 或更高版本。覆盖安装时若提示文件被占用，退出托盘中的间奏后点「重试」。
+
 <details><summary>校验下载、签名和卸载说明</summary>
 
 - **Windows**：在下载目录打开 PowerShell，运行 `Get-FileHash .\Interlude-X.Y.Z-Windows-x64.exe -Algorithm SHA256`，核对结果与 `SHA256SUMS` 中 EXE 一行一致。安装包未经 Authenticode 签名，系统可能提示未知发布者。卸载前先退出，再到「设置 → 应用」卸载；设置保留在 `%LOCALAPPDATA%\Interlude\Data`。
