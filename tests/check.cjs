@@ -4,6 +4,59 @@ const assert=require('node:assert/strict')
 const {chromium}=require('playwright')
 const scenarios=[]
 function scenario(name,run){scenarios.push({name,run})}
+scenario('右下角小窗默认关闭，设置可取消并保存，临时切换不改下一轮',async({page,inspect,click,seek})=>{
+  assert.equal(await page.locator('[data-act=windowMode]').count(),0)
+  await page.addInitScript(()=>{
+    window.events=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:message=>events.push(message)}}}
+  })
+  await page.reload()
+  assert.equal(await inspect(()=>prefs.compact),false)
+  await click('settings');await click('tabLessons');await page.check('#compact');await click('close')
+  await click('foot');await seek(22);await click('pause')
+  assert.deepEqual(await inspect(()=>events.find(event=>event.command==='lock')),{command:'lock',compact:false})
+  const state=await inspect(()=>[session.start,session.limit,session.paused,session.phase,byId('score').textContent])
+  await click('windowMode')
+  assert.deepEqual(await inspect(()=>events.at(-1)),{command:'windowMode',compact:true})
+  assert.deepEqual(await inspect(()=>[session.start,session.limit,session.paused,session.phase,byId('score').textContent]),state)
+  await page.keyboard.press('p');assert.deepEqual(await inspect(()=>events.at(-1)),{command:'windowMode',compact:false})
+  await click('resume');await click('windowMode');await click('swap')
+  assert.deepEqual(await inspect(()=>[session.compact,prefs.compact,events.filter(event=>event.command==='lock').length]),[true,false,1])
+  await click('skip');await click('eye');assert.equal(await inspect(()=>session.compact),false)
+  await click('skip');await click('settings');await click('tabLessons');await page.check('#compact');await click('save')
+  await page.reload();await inspect(()=>{deadline=Date.now()-1;tick(true)})
+  assert.deepEqual(await inspect(()=>events.find(event=>event.command==='lock')),{command:'lock',compact:true})
+  await seek(26);assert.equal(await inspect(()=>session.completed && session.compact),true)
+  await click('windowMode');assert.equal(await inspect(()=>session.completed && !session.compact && prefs.compact),true)
+  await seek(301);assert.equal(await inspect(()=>!session && !document.body.classList.contains('compact')),true)
+})
+scenario('Windows 小窗五种动作、自由休息和暂停控件不重叠，会议时自动收起',async({page,inspect,click,seek})=>{
+  await page.addInitScript(()=>{
+    window.events=[];window.chrome ??= {};window.chrome.webview={postMessage:message=>events.push(message)}
+  })
+  await page.reload();await page.setViewportSize({width:320,height:352})
+  await inspect(()=>{prefs.compact=true;prefs.sound=false})
+  for (const kind of ['eye','foot','lift','shrug','spread']) {
+    await inspect(()=>events.splice(0));await page.evaluate(name=>start(name),kind)
+    assert.deepEqual(await inspect(()=>events[0]),{command:'lock',compact:true})
+    for (const time of [1,7,110]) {
+      await seek(time)
+      const fits=await inspect(()=>{
+        const scene=byId('scene').getBoundingClientRect()
+        const mode=app.querySelector('[data-act=windowMode]').getBoundingClientRect()
+        const controls=app.querySelector('footer').getBoundingClientRect()
+        return scene.top>=mode.bottom-1 && scene.bottom<=controls.top+1 && mode.right<=innerWidth &&
+          [...app.querySelectorAll('footer button:not([hidden])')].every(item=>{
+            const box=item.getBoundingClientRect();return box.width>0 && box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight
+          })
+      })
+      assert.ok(fits,`${kind} at ${time}s`)
+    }
+    await click('pause');await click('windowMode');await page.keyboard.press('p');await click('resume');await click('skip')
+  }
+  await inspect(()=>{start('eye');setActivity('meeting')})
+  assert.deepEqual(await inspect(()=>[!!session,events.at(-2).command,events.at(-1).deadline]),[false,'unlock',0])
+})
 scenario('首次启动使用默认专注、休息、训练与喝水提醒',async({page,inspect})=>{
   assert.equal(await page.locator('.panel .title').innerText(),'间奏 · Interlude')
   assert.deepEqual(await inspect(()=>[prefs.minutes,prefs.breakMinutes,next(),prefs.reminders.length,prefs.reminders[0].minutes,prefs.reminders[0].enabled,prefs.detectMeetings,prefs.idleMinutes,today().length]),[25,5,'eye',1,40,true,true,5,0])
@@ -679,6 +732,26 @@ scenario('匿名检查失败或限流不误报最新版，允许手动打开发�
     return [session.kind,modal.open]
   }),['eye',false])
   await click('skip');assert.equal(await page.locator('#updateBadge').isVisible(),true)
+})
+scenario('更新限流期间保留发布入口，等待结束后恢复手动检查',async({page,click,inspect})=>{
+  await page.addInitScript(()=>{
+    window.events=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:data=>events.push(data)}}}
+  })
+  await page.reload();await click('help');await click('updates')
+  await inspect(()=>{
+    setUpdateState({installed:'0.2.1',available:'0.2.2',automatic:false,checkedAt:Date.now(),outcome:'rateLimited',blockedUntil:Date.now()+7200000})
+    act('checkUpdates')
+  })
+  assert.match(await page.locator('#updateStatus').innerText(),/GitHub 限流.*后可重试/)
+  assert.equal(await page.locator('#checkUpdates').isDisabled(),true)
+  assert.equal(await page.locator('#openRelease').innerText(),'查看 0.2.2')
+  assert.equal(await inspect(()=>events.some(event=>event.command==='checkUpdates')),false)
+  await inspect(()=>setUpdateState({...updateState,blockedUntil:Date.now()+150}))
+  await page.waitForSelector('#checkUpdates:enabled')
+  assert.equal(await inspect(()=>events.some(event=>event.command==='checkUpdates')),false)
+  await click('checkUpdates')
+  assert.equal(await inspect(()=>events.filter(event=>event.command==='checkUpdates').length),1)
 })
 scenario('Windows 托盘接口使用 WebView2，提醒和开机自启发往本机，训练结束后继续休息',async({page,click,inspect,seek})=>{
   await page.addInitScript(()=>{

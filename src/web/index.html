@@ -129,6 +129,28 @@ dialog .autoPause{padding:2px 9px;background:#ffffff08;border-color:#ffffff12}.a
 #tabClock .presets{padding:0 2px 4px}#tabClock .group{padding-bottom:2px}#breakHint{margin:7px 3px}
 @media(max-height:435px){#tabClock .row{min-height:30px}#tabClock .group+.group{margin-top:5px}#breakHint{margin:4px 2px;font-size:11px}}
 .windows body{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif}
+#tabLessons .compactPref{cursor:pointer;gap:10px}#tabLessons .compactPref .dim{margin-left:auto}
+.compactPref svg{color:#97c7ff}#tabLessons [data-act=listen]{color:#a4ccff;padding:4px 6px;margin-right:8px;font-size:12px}
+#tabLessons label[for=sound]{gap:8px}#tabLessons label[for=sound] .dim{font-size:11px}
+@media(max-height:435px){#tabLessons .group{padding-block:0}#tabLessons .row{min-height:29px}}
+#windowMode{position:absolute;right:max(18px,3vw);top:max(12px,4vh);z-index:3;gap:7px;padding:8px 14px;border:1px solid var(--stroke);border-radius:30px;background:var(--control);font-size:clamp(13px,1.65vh,17px);font-weight:500}
+#windowMode:hover{background:var(--stroke)}#windowMode svg{width:1.15em;height:1.15em}
+.compact.locked main{overflow:hidden;border-radius:17px;box-shadow:inset 0 0 0 1px var(--stroke)}
+.compact #windowMode{top:10px;right:12px;padding:6px 10px;font-size:12px;gap:5px}
+.compact.locked header{top:17px;left:16px;gap:6px;font-size:12px}.compact #wall{display:none}.compact.rest #wall{display:inline}
+.compact #breakLeft{border:0;padding:0;margin:0}.compact.locked footer{bottom:11px}
+.compact.locked footer .actions{gap:6px}.compact.locked footer .actions button{height:31px;min-height:31px;min-width:31px;font-size:11px;white-space:nowrap}
+.compact.locked footer .actions button:not(.round){padding:0 10px}.compact footer p{display:none}
+.compact.locked .training,.compact.locked .intro,.compact.locked .message{top:49%;width:90%}
+.compact.locked .training .row{display:none}.compact.locked .training .segments{margin:0 0 2vh;gap:4px}
+.compact .segments span{height:3px}.compact.locked .training .digits{font-size:9vh}.compact .digits span{font-size:3.7vh}
+.compact.locked .training #move{font-size:5.1vh;margin:1vh 0}.compact.locked .training .sub,.compact.locked .training .guide{font-size:3.15vh;height:4.4vh;line-height:4.4vh}
+.compact.locked .training .track{height:35vh;margin:1vh auto}.compact.foot .pedals{margin-top:1vh;gap:2vh}
+.compact.foot .pedals span{font-size:3.2vh;width:27vh;padding:.7vh 0}.compact .leadIn{gap:1.3vh}.compact .leadIn i{height:3px;width:4vh}
+.compact.foot .track text,.compact.foot .deskDemo{display:none}
+.compact.locked .intro h1,.compact.locked .message h1,.compact.locked #paused h1{font-size:23px}
+.compact.locked .intro p,.compact.locked .message p,.compact.eye #eyetip,.compact #paused p{font-size:13px}
+.compact.locked #paused>div{margin-bottom:0}.compact.locked #paused button{font-size:13px}
 </style></head>
 <body><div class="mist"></div><main id="app"></main><dialog id="modal"></dialog>
 <aside id="reminderBanner" popover="manual" role="status"><div><strong></strong><small></small></div><button popovertarget="reminderBanner" popovertargetaction="hide">知道了</button>

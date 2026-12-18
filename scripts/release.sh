@@ -25,7 +25,9 @@ cp docs/安装说明.txt "$work/image/安装说明.txt"
 hdiutil create -volname "间奏 $version" -srcfolder "$work/image" -fs HFS+ -format UDZO "$work/$name"
 hdiutil verify "$work/$name"
 (cd "$work" && shasum -a 256 "$name" "$windows" > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+node scripts/manifest.cjs "$version" "$work" > "$work/latest.json"
+bash scripts/test-updates.sh --manifest "$work/latest.json" "$version"
 [[ $(git rev-parse HEAD) == "$commit" && -z $(git status --porcelain) ]] || { echo '打包期间工作区发生变化，已停止。' >&2; exit 1; }
 echo "$commit" > "$work/.release-commit"
-mv "$work/$name" "$work/$windows" "$work/SHA256SUMS" "$work/RELEASE.md" "$work/.release-commit" "$output/"
-echo "Ready: $name, $windows, SHA256SUMS, RELEASE.md (local only)"
+mv "$work/$name" "$work/$windows" "$work/SHA256SUMS" "$work/latest.json" "$work/RELEASE.md" "$work/.release-commit" "$output/"
+echo "Ready: $name, $windows, SHA256SUMS, latest.json, RELEASE.md (local only)"

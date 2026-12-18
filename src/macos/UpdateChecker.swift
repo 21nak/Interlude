@@ -6,7 +6,8 @@ enum ReleaseFeed {
 
     enum Result: Equatable, Sendable {
         case release(String)
-        case rateLimited, unavailable, invalid
+        case rateLimited(until: TimeInterval?)
+        case unavailable, invalid
     }
 
     private struct Release: Decodable {
@@ -14,6 +15,7 @@ enum ReleaseFeed {
             let name: String
             let state: String
             let size: Int
+            let sha256: String
         }
 
         let tag_name: String
@@ -39,29 +41,64 @@ enum ReleaseFeed {
     }
 
     static func parse(_ data: Data) -> Result {
-        guard let info = try? JSONDecoder().decode(Release.self, from: data),
+        guard data.count <= 65536, let info = try? JSONDecoder().decode(Release.self, from: data),
               !info.draft, !info.prerelease, info.tag_name.hasPrefix("v") else { return .invalid }
         let version = String(info.tag_name.dropFirst())
-        let uploaded = info.assets.filter { $0.state == "uploaded" && $0.size > 0 }.map(\.name)
+        let uploaded = info.assets.filter {
+            $0.state == "uploaded" && $0.size > 0 && $0.sha256.utf8.count == 64 && $0.sha256.allSatisfy(\.isHexDigit)
+        }.map(\.name)
         guard components(version) != nil, uploaded.contains("Interlude-\(version)-Universal.dmg"),
               uploaded.contains("SHA256SUMS") else { return .invalid }
         return .release(version)
     }
 
     static var request: URLRequest {
-        let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
+        let url = releases.appendingPathComponent("latest/download/latest.json")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
         request.setValue("Interlude-macOS", forHTTPHeaderField: "User-Agent")
         request.httpShouldHandleCookies = false
         return request
     }
 
-    static func result(data: Data, response: URLResponse) -> Result {
-        guard let http = response as? HTTPURLResponse, http.url == request.url else { return .unavailable }
-        if http.statusCode == 429 || (http.statusCode == 403 &&
-            (http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0" || http.value(forHTTPHeaderField: "Retry-After") != nil)) {
-            return .rateLimited
+    static func trusted(_ url: URL?) -> Bool {
+        guard let url, url.scheme == "https", url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return false }
+        if url.host == "release-assets.githubusercontent.com" { return true }
+        return url == request.url || (url.host == "github.com" && url.path.hasPrefix("/\(repository)/releases/download/") && url.lastPathComponent == "latest.json")
+    }
+
+    private final class Redirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(ReleaseFeed.trusted(request.url) ? request : nil)
+        }
+    }
+
+    static func result(data: Data, response: URLResponse, now: TimeInterval = Date().timeIntervalSince1970) -> Result {
+        guard let http = response as? HTTPURLResponse, trusted(http.url) else { return .unavailable }
+        if http.statusCode == 429 || http.statusCode == 403 {
+            let retry = http.value(forHTTPHeaderField: "Retry-After")
+            let exhausted = http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0"
+            if http.statusCode == 403 && !exhausted && retry == nil {
+                let error = try? JSONDecoder().decode([String: String].self, from: data)
+                guard error?["message"]?.localizedCaseInsensitiveContains("rate limit") == true else { return .unavailable }
+            }
+            var deadlines: [TimeInterval] = []
+            if let retry {
+                if let seconds = UInt(retry) {
+                    deadlines.append(now + TimeInterval(seconds))
+                } else {
+                    let format = DateFormatter()
+                    format.locale = Locale(identifier: "en_US_POSIX")
+                    format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+                    if let date = format.date(from: retry) { deadlines.append(date.timeIntervalSince1970) }
+                }
+            }
+            if exhausted || http.statusCode == 429,
+               let reset = http.value(forHTTPHeaderField: "X-RateLimit-Reset").flatMap(UInt.init) {
+                deadlines.append(TimeInterval(reset))
+            }
+            return .rateLimited(until: deadlines.filter { $0 > now && $0 <= now + 7 * 86400 }.max())
         }
         guard http.statusCode == 200 else { return .unavailable }
         return parse(data)
@@ -73,7 +110,7 @@ enum ReleaseFeed {
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
         configuration.timeoutIntervalForResource = 20
-        let session = URLSession(configuration: configuration)
+        let session = URLSession(configuration: configuration, delegate: Redirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         do {
             let (data, response) = try await session.data(for: request)
@@ -100,6 +137,8 @@ struct UpdateState: Codable {
     var available = ""
     var checkedAt: TimeInterval = 0
     var outcome = Outcome.idle
+    var retryAt: TimeInterval?
+    var consecutiveLimits: Int?
 
     var releaseURL: URL? {
         guard ReleaseFeed.newer(available, than: installed) else { return nil }
@@ -112,19 +151,33 @@ struct UpdateState: Codable {
 
     func delay(at now: TimeInterval) -> TimeInterval {
         guard checkedAt > 0, now >= checkedAt else { return 0 }
+        if outcome == .rateLimited, let retryAt { return max(0, retryAt - now) }
         return max(0, checkedAt + (outcome.failed ? 3600 : 86400) - now)
+    }
+
+    func blockedUntil(at now: TimeInterval) -> TimeInterval {
+        guard checkedAt > 0, now >= checkedAt else { return 0 }
+        return outcome == .rateLimited ? retryAt ?? (checkedAt + 3600) : checkedAt + 60
     }
 
     mutating func record(_ result: ReleaseFeed.Result, at now: TimeInterval) {
         checkedAt = now
         switch result {
+        case .rateLimited(let deadline):
+            let delays: [TimeInterval] = [300, 600, 1200, 2400, 3600]
+            let index = min(max(0, consecutiveLimits ?? 0), delays.count - 1)
+            consecutiveLimits = index + 1
+            retryAt = max(now + 60, deadline ?? now + delays[index])
+            outcome = .rateLimited
+            return
         case .release(let version):
             available = ReleaseFeed.newer(version, than: installed) ? version : ""
             outcome = available.isEmpty ? .current : .available
-        case .rateLimited: outcome = .rateLimited
         case .unavailable: outcome = .unavailable
         case .invalid: outcome = .invalid
         }
+        consecutiveLimits = nil
+        retryAt = nil
     }
 }
 
@@ -146,6 +199,12 @@ final class UpdateChecker: NSObject {
             state = saved
         } else {
             state = UpdateState(installed: version, automatic: saved?.automatic ?? true)
+            if let saved, saved.outcome == .rateLimited, saved.delay(at: Date().timeIntervalSince1970) > 0 {
+                state.checkedAt = saved.checkedAt
+                state.outcome = .rateLimited
+                state.retryAt = saved.retryAt
+                state.consecutiveLimits = saved.consecutiveLimits
+            }
         }
         super.init()
     }
@@ -175,6 +234,8 @@ final class UpdateChecker: NSObject {
 
     func check() {
         guard !checking else { return }
+        let now = Date().timeIntervalSince1970
+        guard state.blockedUntil(at: now) <= now else { didChange?(); return }
         checking = true
         didChange?()
         Task {

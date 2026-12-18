@@ -15,6 +15,11 @@ final class Curtain: NSWindow {
 }
 
 final class Player: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        if let curtain = window as? Curtain, curtain.level == .floating { return true }
+        return super.acceptsFirstMouse(for: event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            let key = event.charactersIgnoringModifiers,
@@ -69,6 +74,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var deadline: Double = 0
     private var lastText = ""
     private var locked = false
+    private var compact = false
     private var started = false
     private var lastPulse = Date()
     private var lastCall = Date.distantPast
@@ -211,7 +217,8 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         guard !verifying, started else { return }
         let state = updates.state
         let info: [String: Any] = ["installed": version, "automatic": state.automatic, "available": state.available,
-                                   "checkedAt": state.checkedAt * 1000, "outcome": state.outcome.rawValue, "checking": updates.checking]
+                                   "checkedAt": state.checkedAt * 1000, "outcome": state.outcome.rawValue, "checking": updates.checking,
+                                   "blockedUntil": state.blockedUntil(at: Date().timeIntervalSince1970) * 1000]
         status?.button?.toolTip = statusHint
         player.callAsyncJavaScript("setUpdateState(info)", arguments: ["info": info], in: nil, in: .page, completionHandler: nil)
     }
@@ -544,13 +551,14 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         }
     }
 
-    private func cover() {
+    private func cover(compact: Bool) {
         guard !locked else { return }
         guard pauseReason == .none && !sleeping && !mirroring else {
             player.evaluateJavaScript("if(session)finish('skip')")
             return
         }
         locked = true
+        self.compact = compact
         paused = false
         deadline = 0
         lastPulse = Date()
@@ -563,7 +571,15 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         layoutCurtains(on: NSScreen.screens)
     }
 
-    private func layoutCurtains(on monitors: [NSScreen]) {
+    private func trainingFrame(on monitor: NSScreen) -> NSRect {
+        guard compact else { return monitor.frame }
+        let area = monitor.visibleFrame
+        let width = min(320, area.width)
+        let height = min(352, area.height)
+        return NSRect(x: max(area.minX, area.maxX - width - 16), y: min(area.minY + 16, area.maxY - height), width: width, height: height)
+    }
+
+    private func layoutCurtains(on monitors: [NSScreen], switching: Bool = false) {
         let entering = curtains.isEmpty
         let current = trainingDisplay.flatMap { identifier in monitors.first { $0.displayID == identifier } }
         let mouse = NSEvent.mouseLocation
@@ -572,27 +588,29 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             return
         }
         trainingDisplay = primary.displayID
-        let screens = [primary] + monitors.filter { $0 !== primary }
+        let screens = compact ? [primary] : [primary] + monitors.filter { $0 !== primary }
         for (index, monitor) in screens.enumerated() {
+            let frame = trainingFrame(on: monitor)
             if index < curtains.count {
                 let window = curtains[index]
-                if window.frame != monitor.frame {
-                    window.setFrame(monitor.frame, display: false)
+                if window.frame != frame {
+                    window.setFrame(frame, display: false)
                 }
                 continue
             }
-            let window = Curtain(contentRect: monitor.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            let window = Curtain(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.backgroundColor = green
             window.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-            window.setFrame(monitor.frame, display: false)
+            window.setFrame(frame, display: false)
             window.hasShadow = false
             if index == 0 {
                 window.contentView = player
-                player.frame = NSRect(origin: .zero, size: monitor.frame.size)
+                player.frame = NSRect(origin: .zero, size: frame.size)
+                configureTrainingWindow(window)
             } else {
-                let label = NSTextField(labelWithString: "间奏 · 休息中")
+                let label = NSTextField(labelWithString: entering ? "间奏 · 休息中" : "间奏 · 休息中     " + lastText)
                 label.font = .monospacedDigitSystemFont(ofSize: 26, weight: .medium)
                 label.textColor = .white.withAlphaComponent(0.75)
                 label.alignment = .center
@@ -617,11 +635,22 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             curtains.removeLast().orderOut(nil)
             secondary.removeLast()
         }
-        if !verifying && entering {
+        if switching, let window = curtains.first { configureTrainingWindow(window) }
+        if !verifying && !compact && (entering || switching) {
             NSApp.activate(ignoringOtherApps: true)
             curtains.first?.makeKeyAndOrderFront(nil)
             curtains.first?.makeFirstResponder(player)
         }
+    }
+
+    private func configureTrainingWindow(_ window: NSWindow) {
+        window.level = compact ? .floating : NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
+        window.isOpaque = !compact
+        window.backgroundColor = compact ? .clear : green
+        window.hasShadow = compact
+        player.wantsLayer = true
+        player.layer?.cornerRadius = compact ? 17 : 0
+        player.layer?.masksToBounds = compact
     }
 
     private func clearCurtains() {
@@ -641,11 +670,15 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private func uncover() {
         guard locked else { return }
         locked = false
+        let wasCompact = compact
+        compact = false
         clearCurtains()
+        player.layer?.cornerRadius = 0
+        player.layer?.masksToBounds = false
         player.frame = panel.bounds
         panel.addSubview(player)
         if !verifying && pauseReason == .none {
-            if restoreWindow { showMain() }
+            if restoreWindow && (!wasCompact || NSApp.isActive) { showMain() }
             else if NSApp.isActive && priorApp?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 priorApp?.activate(options: [])
             }
@@ -701,7 +734,11 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             }
             setLoginItem(enabled)
         case "reminder": showReminder(data)
-        case "lock": cover()
+        case "lock": cover(compact: data["compact"] as? Bool ?? false)
+        case "windowMode" where locked:
+            guard let requested = data["compact"] as? Bool, requested != compact else { return }
+            compact = requested
+            layoutCurtains(on: NSScreen.screens, switching: true)
         case "fade" where locked && !verifying && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion:
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = min(max(data["duration"] as? Double ?? 0, 0), 0.32)
@@ -895,11 +932,37 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 precondition(self.locked && self.curtains.count == NSScreen.screens.count && self.lastText == "00:10")
                 precondition(self.secondary.allSatisfy { $0.stringValue.contains("00:10") })
                 print("PASS: native lessons, shared break budget, free rest with synchronized displays")
-                self.player.evaluateJavaScript("session.start-=10010;render()")
+                self.previewStep = 20
+                self.player.evaluateJavaScript("pause();act('windowMode')")
             }
+        case (20,"windowMode"):
+            precondition(compact && locked && paused && curtains.count == 1 && secondary.isEmpty)
+            guard let monitor = NSScreen.screens.first(where: { $0.displayID == trainingDisplay }), let window = curtains.first else { fatalError("Missing training display") }
+            precondition(window.frame == trainingFrame(on: monitor) && window.frame.maxX == monitor.visibleFrame.maxX - 16 && window.frame.minY == monitor.visibleFrame.minY + 16)
+            precondition(player.window === window && player.frame.size == window.frame.size)
+            layoutCurtains(on: [monitor])
+            precondition(curtains.first === window && secondary.isEmpty)
+            previewStep = 21
+            player.evaluateJavaScript("act('windowMode')")
+        case (21,"windowMode"):
+            precondition(!compact && locked && paused && curtains.count == NSScreen.screens.count)
+            precondition(secondary.count == curtains.count - 1 && player.window === curtains.first)
+            precondition(secondary.allSatisfy { $0.stringValue.contains("已暂停") })
+            print("PASS: corner placement, secondary screen removal and fullscreen restore while paused")
+            previewStep = 2
+            player.evaluateJavaScript("pause();session.start-=10010;render()")
         case (2,"schedule") where !locked:
             precondition(curtains.isEmpty && player.window === main && deadline > 0)
             print("PASS: scheduled lock, layout, completion, restore, restart")
+            previewStep = 22
+            player.evaluateJavaScript("prefs.compact=true;start('foot')")
+        case (22,"lock"):
+            precondition(compact && locked && curtains.count == 1 && secondary.isEmpty && !curtains[0].isVisible)
+            previewStep = 23
+            player.evaluateJavaScript("finish('skip')")
+        case (23,"schedule") where !locked:
+            precondition(!compact && curtains.isEmpty && player.window === main && player.frame.size == panel.bounds.size)
+            print("PASS: start directly in corner and return to panel")
             exit(0)
         default: break
         }

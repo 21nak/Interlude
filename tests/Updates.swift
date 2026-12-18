@@ -5,23 +5,31 @@ struct UpdateTests {
     static func sample(tag: String = "v0.1.12", draft: Bool = false, preview: Bool = false,
                        complete: Bool = true, state: String = "uploaded", size: Int = 96,
                        status: Int = 200, headers: [String: String] = [:]) -> ReleaseFeed.Result {
-        var assets: [[String: Any]] = [["name": "SHA256SUMS", "state": "uploaded", "size": size]]
-        if complete { assets.append(["name": "Interlude-0.1.12-Universal.dmg", "state": state, "size": 1626988]) }
+        let hash = String(repeating: "a", count: 64)
+        var assets: [[String: Any]] = [["name": "SHA256SUMS", "state": "uploaded", "size": size, "sha256": hash]]
+        if complete { assets.append(["name": "Interlude-0.1.12-Universal.dmg", "state": state, "size": 1626988, "sha256": hash]) }
         let info: [String: Any] = ["tag_name": tag, "draft": draft, "prerelease": preview, "assets": assets]
         let response = HTTPURLResponse(url: ReleaseFeed.request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
-        return ReleaseFeed.result(data: try! JSONSerialization.data(withJSONObject: info), response: response)
+        return ReleaseFeed.result(data: try! JSONSerialization.data(withJSONObject: info), response: response, now: 1000)
     }
 
     @MainActor
     static func main() async {
         let request = ReleaseFeed.request
-        precondition(request.url?.absoluteString == "https://api.github.com/repos/IdleGoethe/Interlude/releases/latest")
+        precondition(request.url?.absoluteString == "https://github.com/IdleGoethe/Interlude/releases/latest/download/latest.json")
+        precondition(ReleaseFeed.trusted(URL(string: "https://github.com/IdleGoethe/Interlude/releases/download/v0.2.2/latest.json")))
+        precondition(ReleaseFeed.trusted(URL(string: "https://release-assets.githubusercontent.com/file")))
+        precondition(!ReleaseFeed.trusted(URL(string: "http://release-assets.githubusercontent.com/file")))
+        precondition(!ReleaseFeed.trusted(URL(string: "https://github.com/other/Interlude/releases/download/v0.2.2/latest.json")))
         precondition(request.httpMethod == "GET" && request.httpBody == nil && !request.httpShouldHandleCookies)
         precondition(request.value(forHTTPHeaderField: "Authorization") == nil && request.value(forHTTPHeaderField: "Cookie") == nil)
         precondition(request.value(forHTTPHeaderField: "User-Agent") == "Interlude-macOS" && request.timeoutInterval == 20)
         precondition(sample(status: 401) == .unavailable && sample(status: 403) == .unavailable && sample(status: 503) == .unavailable)
-        precondition(sample(status: 403, headers: ["X-RateLimit-Remaining": "0"]) == .rateLimited)
-        precondition(sample(status: 403, headers: ["Retry-After": "60"]) == .rateLimited && sample(status: 429) == .rateLimited)
+        precondition(sample(status: 403, headers: ["X-RateLimit-Remaining": "0"]) == .rateLimited(until: nil))
+        precondition(sample(status: 403, headers: ["Retry-After": "60"]) == .rateLimited(until: 1060) && sample(status: 429) == .rateLimited(until: nil))
+        precondition(sample(status: 429, headers: ["Retry-After": "Thu, 01 Jan 1970 00:30:00 GMT"]) == .rateLimited(until: 1800))
+        precondition(sample(status: 403, headers: ["Retry-After": "60", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1600"]) == .rateLimited(until: 1600))
+        precondition(sample(status: 429, headers: ["Retry-After": "garbage", "X-RateLimit-Reset": "900"]) == .rateLimited(until: nil))
         precondition(sample(state: "starter") == .invalid && sample(size: 0) == .invalid)
         print("PASS: anonymous GitHub request, HTTP errors, rate limits and incomplete uploads")
         precondition(ReleaseFeed.newer("0.1.10", than: "0.1.9"))
@@ -41,13 +49,19 @@ struct UpdateTests {
         precondition(state.delay(at: 999) == 0 && state.delay(at: 1000) == 86400 && state.delay(at: 87400) == 0)
         state.record(.unavailable, at: 2000)
         precondition(state.delay(at: 2000) == 3600 && state.available == "0.1.12" && state.outcome == .unavailable)
-        state.record(.rateLimited, at: 3000)
-        precondition(state.outcome == .rateLimited && state.delay(at: 3000) == 3600 && state.downloadURL == state.releaseURL)
+        state.record(.rateLimited(until: 3301), at: 3000)
+        precondition(state.outcome == .rateLimited && state.delay(at: 3000) == 301 && state.downloadURL == state.releaseURL)
+        precondition(state.blockedUntil(at: 3300) == 3301 && state.delay(at: 3301) == 0)
         state.record(.release("0.1.2"), at: 4000)
+        precondition(state.blockedUntil(at: 4000) == 4060 && state.retryAt == nil && state.consecutiveLimits == nil)
         precondition(state.outcome == .current && state.releaseURL == nil && state.downloadURL == nil)
         state.record(.unavailable, at: 5000)
         precondition(state.releaseURL == nil && state.downloadURL?.absoluteString == "https://github.com/IdleGoethe/Interlude/releases/latest")
         print("PASS: stable versions, complete assets, trusted URL, daily cadence, retry and cached release")
+        for delay in [300, 600, 1200, 2400, 3600, 3600] {
+            state.record(.rateLimited(until: nil), at: 5000)
+            precondition(state.delay(at: 5000) == Double(delay))
+        }
 
         let suite = "InterludeTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -87,7 +101,26 @@ struct UpdateTests {
         upgraded.didChange = nil
         precondition(upgraded.state.outcome == .current && !upgraded.state.automatic)
         print("PASS: startup check, deduplication, persistent switch, manual check while off, upgrade clears badge")
+        upgraded.check()
+        precondition(!upgraded.checking)
+        let now = Date().timeIntervalSince1970
+        state.record(.rateLimited(until: now + 7200), at: now)
+        defaults.set(try! JSONEncoder().encode(state), forKey: "InterludeUpdateState")
+        for version in [state.installed, "0.2.2"] {
+            let limited = UpdateChecker(version: version, defaults: defaults) { fatalError("Unexpected request") }
+            limited.check()
+            limited.setAutomatic(false)
+            limited.setAutomatic(true)
+            precondition(!limited.checking && limited.state.blockedUntil(at: now) == now + 7200)
+            limited.setAutomatic(false)
+        }
+        print("PASS: rate limit deadlines, backoff, restart, upgrade and manual cooldown")
 
+        if let index = CommandLine.arguments.firstIndex(of: "--manifest") {
+            let data = try! Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
+            precondition(ReleaseFeed.parse(data) == .release(CommandLine.arguments[index + 2]))
+            print("PASS: generated latest.json")
+        }
         if CommandLine.arguments.contains("--live") {
             let result = await ReleaseFeed.fetch()
             guard case .release(let version) = result else { print("Live GitHub check failed: \(result)"); exit(1) }

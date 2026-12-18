@@ -30,7 +30,7 @@ namespace Interlude
         private readonly bool background;
         private Activity activity = new Activity();
         private MessageData plan;
-        private bool locked, paused, restorePanel, probing, suspended, sessionLocked, mirrored, exiting;
+        private bool locked, compact, paused, restorePanel, probing, suspended, sessionLocked, mirrored, exiting;
         private long lastPulse, nextProbe, nextWake, nextUpdate;
         private string reason = "", meeting = "", signalled = "", display, counter;
 
@@ -51,13 +51,14 @@ namespace Interlude
             public bool enabled { get; set; }
             public int left { get; set; }
             public bool paused { get; set; }
+            public bool compact { get; set; }
             public string text { get; set; }
             public int minutes { get; set; }
             public int volume { get; set; }
             public bool preview { get; set; }
         }
 
-        protected override bool ShowWithoutActivation => background && plan == null;
+        protected override bool ShowWithoutActivation => compact || (background && plan == null);
 
         internal Desktop(bool startHidden)
         {
@@ -209,11 +210,17 @@ namespace Interlude
                     if (locked) break;
                     restorePanel = Visible;
                     locked = true;
+                    compact = data.compact;
                     paused = false;
                     lastPulse = Program.Now;
                     banner.Hide();
                     display = Screen.FromPoint(Cursor.Position).DeviceName;
                     counter = "间奏 · 休息中";
+                    LayoutScreens();
+                    break;
+                case "windowMode":
+                    if (!locked || compact == data.compact) break;
+                    compact = data.compact;
                     LayoutScreens();
                     break;
                 case "tick":
@@ -237,12 +244,30 @@ namespace Interlude
             }
         }
 
+        private static Rectangle CompactBounds(Rectangle area, float scale)
+        {
+            int width = Math.Min(area.Width, (int)Math.Ceiling(320 * scale));
+            int height = Math.Min(area.Height, (int)Math.Ceiling(352 * scale));
+            int margin = (int)Math.Ceiling(16 * scale);
+            return new Rectangle(Math.Max(area.Left, area.Right - width - margin), Math.Max(area.Top, area.Bottom - height - margin), width, height);
+        }
+
         private void LayoutScreens()
         {
             ClearScreens();
             var screens = Screen.AllScreens;
             var primary = screens.FirstOrDefault(screen => screen.DeviceName == display) ?? Screen.FromPoint(Cursor.Position);
             display = primary.DeviceName;
+            if (compact)
+            {
+                var area = primary.WorkingArea;
+                if (Screen.FromHandle(Handle).DeviceName != display) Bounds = CompactBounds(area, 1f);
+                float scale = ScaleAt(Handle);
+                Bounds = CompactBounds(area, scale);
+                Round((int)(17 * scale));
+                if (!Visible) Show();
+                return;
+            }
             Round(0);
             Bounds = primary.Bounds;
             foreach (var other in screens.Where(screen => screen.DeviceName != display))
@@ -264,6 +289,8 @@ namespace Interlude
         private void Uncover(bool show)
         {
             if (!locked) return;
+            if (compact && !ContainsFocus) show = false;
+            compact = false;
             locked = false;
             ClearScreens();
             Hide();

@@ -18,6 +18,8 @@ const paths = {
   settings:'M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
   skip:'M4 5l7 7-7 7M12 5l7 7-7 7',power:'M12 3v9M6 6a9 9 0 1 0 12 0',
   swap:'M4 8h16l-4-4M20 16H4l4 4',
+  compact:'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM11 12h7v5h-7Z',
+  expand:'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
   help:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM9 9a3 3 0 1 1 4 3q-1 .5-1 2m0 3v.1'
 }
 const icon = name => `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="${name==='play'?'currentColor':'none'}" stroke="currentColor" stroke-width="${name==='pause'?3:1.8}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`
@@ -56,6 +58,7 @@ const reminderVolumes=[10,25,50,75,100]
 const choices={notice:[5,10,15,30],speed:[60,75,100],shrugCount:repetitions,spreadCount:repetitions}
 prefs.speed=100
 prefs.guided=true
+prefs.compact=false
 const durationFor=kind=>kind==='foot'?lessons.foot.duration*100/prefs.speed:lessons[kind].duration
 prefs.notice=15
 prefs.snooze=5
@@ -87,6 +90,7 @@ function restorePrefs() {
   if (idleOptions.includes(stored.idleMinutes)) prefs.idleMinutes=stored.idleMinutes
   if (typeof stored.log==='boolean') prefs.log=stored.log
   if (typeof stored.guided==='boolean') prefs.guided=stored.guided
+  if (typeof stored.compact==='boolean') prefs.compact=stored.compact
   if (Array.isArray(stored.reminders)) {
     prefs.reminders=stored.reminders.filter(item=>typeof item?.text==='string' && item.text.trim() && item.text.length<=24 && validInterval(item.minutes)).slice(0,maxReminders).map(item=>{
       const latest=Date.now()+item.minutes*60000
@@ -309,7 +313,7 @@ function dialog(title,content) {
 function help() {
   dialog('使用指南',`<div class="guidebook">
     <strong>到点会发生什么？</strong>
-    <p>${bridge?'到点遮住所有屏幕，在鼠标所在屏幕跟练。':'网页版仅覆盖当前页。'}休息共 ${prefs.breakMinutes} 分钟，含准备、训练和自由休息。遮罩不提供密码保护。</p>
+    <p>${bridge?`默认${prefs.compact?'右下角小窗':'全屏遮罩'}，按 P 切换本轮显示。`:'网页版仅覆盖当前页。'}休息共 ${prefs.breakMinutes} 分钟，含准备、训练和自由休息。遮罩不提供密码保护。</p>
     <strong>怎么换练或退出？</strong>
     <p>空格暂停，M 静音，N 换练，Esc 返回。${windowsHost?'右键托盘图标可退出。':bridge?'右键菜单栏图标可退出。':''}不适就停。</p>
     <strong>记录会保存在哪里？</strong>
@@ -317,22 +321,28 @@ function help() {
     </div><div class="actions">${bridge?'<button data-act="updates">软件更新</button>':''}<button class="save" data-act="close">知道了</button></div>`)
 }
 let updateState=null
+let updateWaitTimer
 function setUpdateState(info) {
   updateState=info
   renderUpdates()
 }
 function renderUpdates() {
+  clearTimeout(updateWaitTimer)
   if (!updateState) return
-  const {installed,automatic,available,checkedAt,outcome,checking}=updateState
+  const {installed,automatic,available,checkedAt,outcome,checking,blockedUntil=0}=updateState
   const title=app.querySelector('.panel .line.title')
   if (title && available && !byId('updateBadge')) {
     title.insertAdjacentHTML('beforeend','<button class="nextMark" id="updateBadge" data-act="updates">有新版</button>')
   }
   if (!available) byId('updateBadge')?.remove()
-  if (!byId('automaticChecks')) return
+  if (!modal.open || !byId('automaticChecks')) return
+  const remaining=blockedUntil-Date.now()
+  const waiting=!checking && remaining>0
+  const until=new Date(blockedUntil).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+  if (waiting) updateWaitTimer=setTimeout(renderUpdates,remaining>60000?(remaining%60000 || 60000):Math.min(remaining,1000))
   const messages={
     idle:'尚未检查更新',current:'已是最新版本',available:`发现新版本 ${available}`,
-    rateLimited:'GitHub 暂时限制检查频率，请稍后再试。',
+    rateLimited:waiting?`GitHub 限流，${until} 后可重试`:'GitHub 曾限制检查频率，可重新检查。',
     unavailable:'暂时无法连接 GitHub，请检查网络后重试。',
     invalid:'发布信息或安装包不完整，请稍后重试。'
   }
@@ -340,10 +350,11 @@ function renderUpdates() {
   byId('automaticChecks').checked=automatic
   byId('lastCheck').textContent=checkedAt?new Date(checkedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'尚未检查'
   byId('updateStatus').textContent=checking?'正在检查更新…':messages[outcome]
-  byId('checkUpdates').disabled=checking
+  byId('checkUpdates').disabled=checking || waiting
   const showRelease=!!available || ['rateLimited','unavailable','invalid'].includes(outcome)
   byId('checkUpdates').classList.toggle('save',!showRelease)
-  byId('checkUpdates').textContent=checking?'检查中…':'检查更新'
+  const waitLabel=remaining>60000?`${Math.ceil(remaining/60000)} 分钟后`:`${Math.ceil(remaining/1000)} 秒后`
+  byId('checkUpdates').textContent=checking?'检查中…':waiting?waitLabel:'检查更新'
   byId('openRelease').hidden=!showRelease
   byId('openRelease').textContent=available?`查看 ${available}`:'打开发布页'
 }
@@ -484,11 +495,17 @@ function settings() {
     <div class="row presets" data-field="breakMinutes">${[1,3,5,10,15].map(value=>`<button data-act="restPreset${value}">${value}</button>`).join('')}</div></div>
     <p class="hint" id="breakHint">包含准备和训练，剩余时间留给自由休息。</p>
     <div class="group">${picker('notice','提前预告','秒')}<label class="row">拒绝后推迟<span class="line"><input type="number" id="snooze" min="1" max="60" required value="${prefs.snooze}"> 分钟</span></label></div></div>
-    <div id="tabLessons" class="sheet" hidden><div class="group">${Object.entries(lessons).map(lessonRow).join('')}</div>
-    <div class="group"><label class="row">节拍与结束音<input id="sound" type="checkbox" ${prefs.sound?'checked':''}></label><div class="row"><span class="dim">跟随系统音量</span><button data-act="listen">${icon('play')}试听</button></div></div></div>
+    <div id="tabLessons" class="sheet" hidden>
+    ${bridge?`<div class="group"><label class="row compactPref"><span class="line">${icon('compact')}右下角小窗</span><span class="dim" id="modeHint"></span><input id="compact" role="switch" type="checkbox" aria-label="右下角小窗" aria-describedby="modeHint" ${prefs.compact?'checked':''}></label></div>`:''}
+    <div class="group">${Object.entries(lessons).map(lessonRow).join('')}</div>
+    <div class="group"><div class="row"><label class="line" for="sound">节拍与结束音<span class="dim">跟随系统音量</span></label><button data-act="listen">${icon('play')}试听</button><input id="sound" type="checkbox" ${prefs.sound?'checked':''}></div></div></div>
     <div class="actions"><span class="hint" id="about" role="alert"></span><button data-act="close">取消</button><button class="save" data-act="save">完成</button></div>`)
   byId('minutes').oninput=markDuration
   byId('breakMinutes').oninput=markDuration
+  if (bridge) {
+    byId('compact').onchange=()=>{byId('modeHint').textContent=byId('compact').checked?'不遮挡桌面':'全屏遮罩'}
+    byId('compact').onchange()
+  }
   byId('sound').onchange=()=>{
     modal.querySelector('[data-act=listen]').disabled=!byId('sound').checked
     if (!byId('sound').checked) fadeBus(bellBus)
@@ -551,6 +568,7 @@ function applySettings() {
   if (order.join()!==prefs.order.join()) prefs.cursor=0
   const minutes=Number(byId('minutes').value)
   prefs.guided=byId('guided').checked
+  if (bridge) prefs.compact=byId('compact').checked
   for (const key of Object.keys(choices)) prefs[key]=Number(byId(key).value)
   const changed=minutes!==prefs.minutes
   const elapsed=focusedTime()
@@ -742,7 +760,7 @@ function scheduleMusic(seconds) {
   }
 }
 function deskDemo() {
-  return `<g transform="translate(159 195)" stroke-linecap="round" stroke-linejoin="round" fill="none">
+  return `<g class="deskDemo" transform="translate(159 195)" stroke-linecap="round" stroke-linejoin="round" fill="none">
     <path d="M-68 106H149" stroke="#aec8e4" stroke-width="1.4" opacity=".24"/>
     <g stroke="#6c839b" stroke-width="3" opacity=".68"><path d="M-22 23L-19 69Q-19 73-14 73H32M4 74V99M-12 103L4 99 20 103M65 42H143M124 43V103M69 39H96L103 21"/>
     <path stroke-width="7" d="M-23 21L-21 45M-13 70H26"/></g>
@@ -758,7 +776,7 @@ function deskDemo() {
   </g>`
 }
 function footTrack() {
-  return `<svg class="track" viewBox="0 0 400 310" role="img" aria-label="脚跟贴地，跟随左右光条抬起脚尖">
+  return `<svg class="track" viewBox="${footViewport()}" role="img" aria-label="脚跟贴地，跟随左右光条抬起脚尖">
     <defs><linearGradient id="runway" x2="0" y2="1"><stop stop-color="#c5e8ff" stop-opacity=".01"/><stop offset="1" stop-color="#a9d9ff" stop-opacity=".09"/></linearGradient>
       <linearGradient id="energy" x2="0" y2="1"><stop stop-color="white" stop-opacity="0"/><stop offset="1" stop-color="white" stop-opacity=".38"/></linearGradient>
       <mask id="trail"><rect x="-69" y="80" width="138" height="83" fill="url(#energy)"/></mask>
@@ -991,6 +1009,17 @@ function setActivity(reason,now=Date.now(),appName='') {
 function elapsedSeconds() {
   return Math.max(0,((session.paused??performance.now())-session.start)/1000)
 }
+function footViewport() {
+  return session.compact?'0 8 400 170':'0 0 400 310'
+}
+function showWindowMode() {
+  const compact=session.compact
+  document.body.classList.toggle('compact',compact)
+  if (session.kind==='foot') app.querySelector('.track')?.setAttribute('viewBox',footViewport())
+  const control=byId('windowMode')
+  control.title=compact?'恢复全屏遮罩 (P)':'切到右下角小窗 (P)'
+  control.innerHTML=icon(compact?'expand':'compact')+(compact?'全屏':'小窗')
+}
 function start(kind,switching=false) {
   if (pausedAt || presenting || (session && !switching) || !validKind(kind)) return
   const limit=session?session.limit-elapsedSeconds():prefs.breakMinutes*60
@@ -1005,7 +1034,8 @@ function start(kind,switching=false) {
   modal.close()
   fadeBus(bellBus)
   if (prefs.sound) audioReady()
-  session={kind,start:performance.now(),limit,completed:false,paused:null,phase:null,scene:null,last:-1,music:soundtrack(kind),previous}
+  const compact=!!bridge && (session?.compact??prefs.compact)
+  session={kind,compact,start:performance.now(),limit,completed:false,paused:null,phase:null,scene:null,last:-1,music:soundtrack(kind),previous}
   document.body.className=`locked ${kind}`
   app.dataset.kind=kind
   app.innerHTML=`<header>${icon('clock')}<span id="wall"></span><span id="breakLeft"></span></header><section id="scene"></section>
@@ -1022,7 +1052,11 @@ function start(kind,switching=false) {
   }
   app.querySelector('footer p').innerHTML=`<kbd>空格</kbd> <span id="keyPause">暂停</span>${session.alternate?'　<kbd>N</kbd> 换练':''}　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>Esc</kbd> 退出`
   app.querySelector('footer').setAttribute('aria-label','训练控制')
-  if (!switching) send('lock')
+  if (bridge) {
+    app.insertAdjacentHTML('beforeend','<button id="windowMode" data-act="windowMode" aria-keyshortcuts="P"></button>')
+    showWindowMode()
+  }
+  if (!switching) send('lock',{compact})
   animate()
 }
 function completeLesson() {
@@ -1218,6 +1252,11 @@ function act(action,control) {
   if (action==='later' && !session) return declineNotice(deadline)
   if (action==='later' || action==='skip') return finish(action)
   if (session) {
+    if (action==='windowMode' && bridge && !session.fading) {
+      session.compact=!session.compact
+      showWindowMode()
+      send('windowMode',{compact:session.compact})
+    }
     if (action==='resume' && session.paused!==null) pause()
     if (action==='pause') pause()
     if (action==='swap' && session.alternate) start(session.alternate,true)
@@ -1248,7 +1287,7 @@ function act(action,control) {
   else if (action==='settings') settings()
   else if (action==='help') help()
   else if (action==='updates') showUpdates()
-  else if (action==='checkUpdates' && !updateState?.checking) send('checkUpdates')
+  else if (action==='checkUpdates' && !updateState?.checking && !(updateState?.blockedUntil>Date.now())) send('checkUpdates')
   else if (action==='openRelease' && updateState) send('openRelease')
   else if (action==='listen' && byId('sound').checked) ringTrainingBell()
   else if (action.startsWith('tab')) selectTab(action)
@@ -1329,7 +1368,7 @@ document.addEventListener('keydown',event=>{
     if (!modal.open && event.key==='Escape') send('closePanel')
     return
   }
-  const action={Escape:'skip',Space:'pause',KeyM:'sound',KeyN:'swap'}[event.code]
+  const action={Escape:'skip',Space:'pause',KeyM:'sound',KeyN:'swap',KeyP:bridge?'windowMode':null}[event.code]
   if (action) {event.preventDefault();act(action)}
 })
 if (!storageIssue) save()

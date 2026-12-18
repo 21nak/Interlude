@@ -1,6 +1,6 @@
 # 间奏发布流程
 
-从 `0.2.0` 起，每个正式版本必须同时发布 macOS Universal DMG、Windows x64 EXE 和一份 `SHA256SUMS`。不单发、不复用旧安装包。两端版本号都取自 [`src/macos/Info.plist`](../src/macos/Info.plist)，[CHANGELOG.md](../CHANGELOG.md) 是用户升级说明和 GitHub Release 正文的共同来源。发布后不要移动标签或替换同版本的安装包。
+从 `0.2.0` 起，每个正式版本同时发布 macOS Universal DMG、Windows x64 EXE 和一份 `SHA256SUMS`。从 `0.2.2` 起还包括 `latest.json`。不单发、不复用旧安装包。两端版本号都取自 [`src/macos/Info.plist`](../src/macos/Info.plist)，[CHANGELOG.md](../CHANGELOG.md) 是用户升级说明和 GitHub Release 正文的共同来源。发布后不要移动标签或替换同版本的安装包。
 
 ## 开发时
 
@@ -60,7 +60,7 @@ gh release view "$tag" --json url,isDraft,isPrerelease,assets
 bash scripts/test-updates.sh --live
 ```
 
-`scripts/publish.sh` 核对干净 `main`、远端提交、构建提交、正文和两端哈希，创建标签并通过一次 `gh release create` 发布三个附件。`scripts/verify-release.cjs` 比对线上 Latest、正文、三个附件的名称、大小和摘要。自动检查匿名读取 `releases/latest`，只提示具备本平台安装包及 `SHA256SUMS` 的正式版；限流不代表已是最新版。变更仓库或文件名需评估已安装客户端的兼容性。
+`scripts/manifest.cjs` 根据本次安装包和校验文件生成 `latest.json`，记录正式版标签、附件名称、大小和 SHA-256。`scripts/publish.sh` 核对干净 `main`、远端提交、构建提交、正文、两端哈希和重新生成的清单，创建标签并通过一次 `gh release create` 发布四个附件。`scripts/verify-release.cjs` 比对线上 Latest、正文、四个附件的名称、大小和摘要。用户端通过 `releases/latest/download/latest.json` 检查版本，仅对清单中包含本平台安装包和 `SHA256SUMS` 的正式版提示更新。
 
 从 GitHub 重新下载并验证，不只检查本地文件：
 
@@ -71,6 +71,7 @@ gh release download "$tag" --dir "$review" -p "$image" -p "$windows" -p SHA256SU
 cmp "dist/$image" "$review/$image"
 cmp "dist/$windows" "$review/$windows"
 cmp dist/SHA256SUMS "$review/SHA256SUMS"
+curl -fsSL https://github.com/IdleGoethe/Interlude/releases/latest/download/latest.json | cmp - dist/latest.json
 ```
 
 确认指向正确提交、下载链接可用、正文和日志一致。若发布中断，先查看远端标签和附件再决定下一步。已发布版本若有问题，用新补丁版本更正，在「安装与升级」说明上一版的处理方法。

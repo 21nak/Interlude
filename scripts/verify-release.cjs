@@ -7,7 +7,7 @@ assert.equal(release.tag_name,`v${version}`)
 assert.equal(release.draft,false)
 assert.equal(release.prerelease,false)
 assert.equal(release.body.trim(),fs.readFileSync('dist/RELEASE.md','utf8').trim())
-const expected=[`Interlude-${version}-Universal.dmg`,`Interlude-${version}-Windows-x64.exe`,'SHA256SUMS']
+const expected=[`Interlude-${version}-Universal.dmg`,`Interlude-${version}-Windows-x64.exe`,'SHA256SUMS','latest.json']
 assert.deepEqual(release.assets.map(asset=>asset.name).sort(),expected)
 for (const asset of release.assets) {
   const bytes=fs.readFileSync(`dist/${asset.name}`)

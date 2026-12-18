@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Threading.Tasks;
 
 namespace Interlude
@@ -9,7 +11,37 @@ namespace Interlude
     {
         internal static void VerifyLogic()
         {
-            const string sample = "{\"tag_name\":\"v0.2.10\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"Interlude-0.2.10-Windows-x64.exe\",\"size\":123,\"state\":\"uploaded\"},{\"name\":\"SHA256SUMS\",\"size\":120,\"state\":\"uploaded\"}]}";
+            const long now = 1000000;
+            using (var response = new HttpResponseMessage(HttpStatusCode.Forbidden))
+            {
+                if (Updates.LimitDeadline(response, "", now) != null || Updates.LimitDeadline(response, "secondary rate limit", now) != 0) throw new Exception("403 classification");
+                response.Headers.Add("Retry-After", "60");
+                if (Updates.LimitDeadline(response, "", now) != 1060000) throw new Exception("Relative deadline");
+                response.Headers.Add("X-RateLimit-Remaining", "0");
+                response.Headers.Add("X-RateLimit-Reset", "1600");
+                if (Updates.LimitDeadline(response, "", now) != 1600000) throw new Exception("Reset deadline");
+                response.Headers.Clear();
+                response.StatusCode = (HttpStatusCode)429;
+                response.Headers.Add("Retry-After", "Thu, 01 Jan 1970 00:30:00 GMT");
+                if (Updates.LimitDeadline(response, "", now) != 1800000) throw new Exception("HTTP date");
+            }
+            var state = new Updates.State { checkedAt = now, outcome = "current" };
+            if (state.BlockedUntil(now) != now + 60000 || state.Due(now + 60000) || !state.Due(now + 86400000)) throw new Exception("Check cadence");
+            foreach (var minutes in new[] { 5, 10, 20, 40, 60, 60 })
+            {
+                state.RecordLimit(now, 0);
+                long deadline = now + minutes * 60000;
+                if (state.Due(deadline - 1) || !state.Due(deadline) || state.BlockedUntil(now) != deadline) throw new Exception("Limit backoff");
+            }
+            state.RecordLimit(now, now + 7200000);
+            if (state.Due(now + 3600000) || !state.Due(now + 7200000)) throw new Exception("Extended limit");
+            var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var restored = serializer.Deserialize<Updates.State>(serializer.Serialize(state));
+            if (restored.BlockedUntil(now) != now + 7200000 || restored.consecutiveLimits != state.consecutiveLimits) throw new Exception("Persisted rate limit");
+            if (!Updates.Trusted(new Uri(Updates.Latest)) || !Updates.Trusted(new Uri("https://github.com/IdleGoethe/Interlude/releases/download/v0.2.2/latest.json")) ||
+                !Updates.Trusted(new Uri("https://release-assets.githubusercontent.com/file")) || Updates.Trusted(new Uri("http://release-assets.githubusercontent.com/file")) ||
+                Updates.Trusted(new Uri("https://github.com/other/Interlude/releases/download/v0.2.2/latest.json"))) throw new Exception("Release redirect");
+            var sample = "{\"tag_name\":\"v0.2.10\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"Interlude-0.2.10-Windows-x64.exe\",\"size\":123,\"sha256\":\"HASH\",\"state\":\"uploaded\"},{\"name\":\"SHA256SUMS\",\"size\":120,\"sha256\":\"HASH\",\"state\":\"uploaded\"}]}".Replace("HASH", new string('a', 64));
             if (Updates.Parse(sample) != "0.2.10" || Updates.Parse(sample.Replace("Windows-x64.exe", "Universal.dmg")) != null ||
                 Updates.Parse(sample.Replace("uploaded", "starter")) != null || Updates.Parse(sample.Replace("SHA256SUMS", "absent")) != null ||
                 Updates.Parse(sample.Replace("false", "true")) != null || Updates.Valid("1.2.3/other")) throw new Exception("Release metadata");
@@ -56,8 +88,15 @@ namespace Interlude
             await core.ExecuteScriptAsync("act('eye');true");
             await Until(() => locked && counter != "间奏 · 休息中", "curtain");
             if (banner.Visible || curtains.Count != System.Windows.Forms.Screen.AllScreens.Length - 1) throw new Exception("Screen layout");
+            await core.ExecuteScriptAsync("act('windowMode');true");
+            await Until(() => compact && locked, "switch to corner");
+            var area = System.Windows.Forms.Screen.FromHandle(Handle).WorkingArea;
+            if (curtains.Count != 0 || Bounds != CompactBounds(area, ScaleAt(Handle)) || !area.Contains(Bounds)) throw new Exception("Corner layout");
+            if (CompactBounds(new System.Drawing.Rectangle(-1920, 0, 1920, 1040), 1.5f) != new System.Drawing.Rectangle(-504, 488, 480, 528)) throw new Exception("Scaled corner");
             await core.ExecuteScriptAsync("act('pause');true");
             await Until(() => paused, "pause");
+            await core.ExecuteScriptAsync("act('windowMode');true");
+            await Until(() => !compact && paused && locked && curtains.Count == System.Windows.Forms.Screen.AllScreens.Length - 1, "restore cover while paused");
             await core.ExecuteScriptAsync("act('resume');session.start-=25000;render();true");
             if (await core.ExecuteScriptAsync("session.completed && !!byId('restClock')") != "true") throw new Exception("Free rest");
             await core.ExecuteScriptAsync("act('skip');true");
@@ -67,13 +106,13 @@ namespace Interlude
             await Until(() => plan.deadline - Program.Now < 9000, "hidden timer");
             await core.ExecuteScriptAsync("declineNotice(deadline);true");
             await Until(() => plan.deadline - Program.Now > 270000, "deferral");
-            await core.ExecuteScriptAsync("prefs.idleMinutes=0;scheduleFocus(1500);home();notify();true");
+            await core.ExecuteScriptAsync("prefs.compact=true;prefs.idleMinutes=0;scheduleFocus(1500);home();notify();true");
             await Until(() => plan.deadline - Program.Now <= 1500 && plan.idleMinutes == 0, "timer armed");
             if (Visible) throw new Exception("Panel should stay hidden");
             nextProbe = long.MaxValue;
             clock.Start();
             await Until(() => banner.Visible && !banner.IsReminder, "hidden notice");
-            await Until(() => locked && Visible && !banner.Visible, "scheduled break");
+            await Until(() => locked && compact && curtains.Count == 0 && Visible && !banner.Visible, "scheduled corner break");
             await core.ExecuteScriptAsync("act('skip');true");
             await Until(() => !locked && !Visible && plan.deadline > Program.Now, "return to tray");
             clock.Stop();
