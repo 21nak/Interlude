@@ -84,7 +84,9 @@ dialog .save{background:linear-gradient(#298eff,#1675eb);box-shadow:inset 0 1px 
 .locked.returning main{transition:opacity .32s ease-out;opacity:0}
 #breakLeft{margin-left:.45em;border-left:1px solid var(--stroke);padding-left:.9em}
 .rest.locked main{background:#1b2949;--faint:#edf5ffcc;--accent:#ddf5ff}
-.rest.locked main:before{background:linear-gradient(#0f1a3885,#14234457 45%,#0a112899);z-index:-1}
+.rest.locked main:before{background:radial-gradient(ellipse 46% 50% at 50% 46%,#07182780,transparent),linear-gradient(#05152973,#07162738 34%,#07162738 60%,#051324a8);z-index:-1}
+.rest .landscape{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2;animation:controls .8s both}
+.rest .landscape~.valley{z-index:-3}
 .rest .valley{animation:controls 1.2s both;filter:blur(3px);transform:scale(1.03)}
 .locked .resting{top:44%;display:grid;justify-items:center;text-shadow:0 2px 14px #10203a30;animation:appear .65s both}
 .resting .lessonMark{font-size:clamp(13px,1.95vh,26px);font-weight:450;letter-spacing:.04em;color:#ebfaff;margin-bottom:3.6vh}

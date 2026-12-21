@@ -18,6 +18,7 @@ Copy-Item "$work/sdk/lib/net462/Microsoft.Web.WebView2.Core.dll", "$work/sdk/lib
 Copy-Item "$work/sdk/LICENSE.txt" "$app/WebView2-LICENSE.txt"
 Copy-Item "$work/sdk/NOTICE.txt" "$app/WebView2-NOTICE.txt"
 Copy-Item src/web/index.html, src/web/app.js "$app/web"
+Copy-Item src/web/scenery "$app/web" -Recurse
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $compiler = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\Roslyn\csc.exe' | Select-Object -First 1
 if (!$compiler) { throw 'Install Visual Studio 2022 Build Tools with Roslyn' }

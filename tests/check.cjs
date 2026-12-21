@@ -4,6 +4,47 @@ const assert=require('node:assert/strict')
 const {chromium}=require('playwright')
 const scenarios=[]
 function scenario(name,run){scenarios.push({name,run})}
+scenario('四个时段共 50 张离线 4K 风景，每轮不重复且换轮不连播',async({inspect})=>{
+  const result=await inspect(async()=>{
+    const files=[]
+    for (const [period,count] of Object.entries(landscapeCounts)) {
+      const cycle=Array.from({length:count},()=>nextLandscape(period))
+      if (cycle.at(-1)===nextLandscape(period)) throw Error(period)
+      for (const file of cycle) {
+        const photo=new Image()
+        photo.src=file
+        await photo.decode()
+        if (photo.naturalWidth!==3840 || photo.naturalHeight!==2160) throw Error(file)
+        files.push(file)
+      }
+    }
+    return [new Set(files).size,Array.from({length:24},(_,hour)=>landscapePeriod(hour))]
+  })
+  assert.deepEqual(result,[50,[...Array(5).fill('night'),...Array(7).fill('morning'),...Array(5).fill('afternoon'),...Array(3).fill('evening'),...Array(4).fill('night')]])
+})
+scenario('离线风景跨时段自动切换，换图保留计时，图片缺失保留原背景',async({page,inspect,click,seek})=>{
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.addInitScript(()=>{Date.prototype.getHours=()=>11;Math.random=()=>0})
+  await page.reload()
+  await inspect(()=>{prefs.sound=false;start('eye')})
+  assert.equal(await page.locator('.landscape').count(),0)
+  await seek(30)
+  await page.waitForSelector('img[src="scenery/morning-01.webp"]')
+  const initial=await inspect(()=>[session.start,session.limit,today().length])
+  await click('scenery')
+  await page.waitForSelector('img[src="scenery/morning-02.webp"]')
+  assert.deepEqual(await inspect(()=>[session.start,session.limit,today().length]),initial)
+  await click('skip');await page.reload();await click('eye');await seek(30)
+  await page.waitForSelector('img[src="scenery/morning-03.webp"]')
+  const before=await inspect(()=>{Date.prototype.getHours=()=>12;return session.start})
+  await page.waitForSelector('img[src="scenery/afternoon-01.webp"]')
+  assert.equal(await inspect(()=>session.start),before)
+  await click('skip');await inspect(()=>{nextLandscape=()=>'scenery/missing.webp'})
+  await click('eye');await seek(30)
+  await page.waitForFunction(()=>session.photo?.complete && !session.photo.naturalWidth)
+  assert.equal(await page.locator('.rest .valley').isVisible(),true)
+  await click('skip')
+})
 scenario('右下角小窗默认关闭，设置可取消并保存，临时切换不改下一轮',async({page,inspect,click,seek})=>{
   assert.equal(await page.locator('[data-act=windowMode]').count(),0)
   await page.addInitScript(()=>{

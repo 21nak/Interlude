@@ -8,6 +8,7 @@ const modal = byId('modal')
 if (bridge) document.documentElement.classList.add('native')
 if (windowsHost) document.documentElement.classList.add('windows')
 const paths = {
+  scenery:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM3 16l5-5 4 4 4-6 5 7M10 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z',
   bell:'M4 17h16l-2-4V9a6 6 0 1 0-12 0v4ZM10 20q2 2 4 0',plus:'M12 5v14M5 12h14',
   shrug:'M15.5 6.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM3 20v-2q0-3 4-3l3-2m4 0 3 2q4 0 4 3v2M2 10l2-2 2 2m12 0 2-2 2 2',
   spread:'M6.5 13V6a1.4 1.4 0 0 1 2.8 0v5-7a1.4 1.4 0 0 1 2.8 0v7-6a1.4 1.4 0 0 1 2.8 0v7-4a1.4 1.4 0 0 1 2.8 0v7a6 6 0 0 1-11 3l-4-5q-1.2-2 1-2.4Z',
@@ -59,6 +60,8 @@ const choices={notice:[5,10,15,30],speed:[60,75,100],shrugCount:repetitions,spre
 prefs.speed=100
 prefs.guided=true
 prefs.compact=false
+const landscapeCounts={morning:13,afternoon:13,evening:12,night:12}
+prefs.landscapeHistory={}
 const durationFor=kind=>kind==='foot'?lessons.foot.duration*100/prefs.speed:lessons[kind].duration
 prefs.notice=15
 prefs.snooze=5
@@ -91,6 +94,11 @@ function restorePrefs() {
   if (typeof stored.log==='boolean') prefs.log=stored.log
   if (typeof stored.guided==='boolean') prefs.guided=stored.guided
   if (typeof stored.compact==='boolean') prefs.compact=stored.compact
+  for (const [period,count] of Object.entries(landscapeCounts)) {
+    const history=stored.landscapeHistory?.[period]
+    if (Array.isArray(history) && history.length<=count && new Set(history).size===history.length &&
+        history.every(number=>Number.isInteger(number) && number>=1 && number<=count)) prefs.landscapeHistory[period]=history
+  }
   if (Array.isArray(stored.reminders)) {
     prefs.reminders=stored.reminders.filter(item=>typeof item?.text==='string' && item.text.trim() && item.text.length<=24 && validInterval(item.minutes)).slice(0,maxReminders).map(item=>{
       const latest=Date.now()+item.minutes*60000
@@ -1067,6 +1075,40 @@ function completeLesson() {
   if (prefs.order.includes(kind)) prefs.cursor=(prefs.order.indexOf(kind)+1)%prefs.order.length
   save()
 }
+function landscapePeriod(hour=new Date().getHours()) {
+  if (hour<5 || hour>=20) return 'night'
+  if (hour<12) return 'morning'
+  return hour<17?'afternoon':'evening'
+}
+function nextLandscape(period) {
+  const count=landscapeCounts[period]
+  const history=prefs.landscapeHistory[period] || []
+  const complete=history.length===count
+  const excluded=complete?history.slice(-1):history
+  const available=Array.from({length:count},(_,index)=>index+1).filter(number=>!excluded.includes(number))
+  const selected=available[Math.floor(Math.random()*available.length)]
+  prefs.landscapeHistory[period]=complete?[selected]:[...history,selected]
+  return `scenery/${period}-${String(selected).padStart(2,'0')}.webp`
+}
+function changeLandscape(period=landscapePeriod()) {
+  session.landscapePeriod=period
+  const photo=new Image()
+  photo.alt=''
+  photo.className='landscape'
+  session.photo=photo
+  photo.onload=()=>{
+    if (session?.photo!==photo) return
+    const previous=app.querySelector('.landscape:last-of-type')
+    if (previous) {
+      app.querySelectorAll('.landscape').forEach(item=>{if (item!==previous) item.remove()})
+      previous.after(photo)
+      if (reducedMotion.matches) previous.remove()
+      else photo.onanimationend=()=>previous.remove()
+    } else app.prepend(photo)
+  }
+  photo.src=nextLandscape(period)
+  save()
+}
 function prepareScene(scene) {
   if (session.scene===scene) return
   session.scene=scene
@@ -1098,6 +1140,7 @@ function prepareScene(scene) {
       <p>慢下来，享受这段间奏</p>`
     app.insertAdjacentHTML('afterbegin',valley)
     app.querySelector('footer').innerHTML=`<div class="actions"><button data-act="skip">${icon('skip')}提前结束休息</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p><kbd>空格</kbd> <span id="keyPause">暂停</span>　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>Esc</kbd> 退出</p>`
+    app.querySelector('footer .actions').insertAdjacentHTML('beforeend',button('scenery','scenery','换一张风景'))
   } else if (kind==='eye') {
     target.className='message horizon'
     target.innerHTML=`<h1>看向远方</h1><p id="eyetip"></p><div class="breathDial"><div id="breathRing"></div>
@@ -1154,6 +1197,8 @@ function render() {
     prepareScene('rest')
     if (session.restSecond!==left) {
       session.restSecond=left
+      const period=landscapePeriod()
+      if (session.landscapePeriod!==period && !session.fading) changeLandscape(period)
       byId('restClock').textContent=clock(left)
       if (left<=3) byId('scene').querySelector('p').textContent='准备好了，继续出发'
     }
@@ -1252,6 +1297,7 @@ function act(action,control) {
   if (action==='later' && !session) return declineNotice(deadline)
   if (action==='later' || action==='skip') return finish(action)
   if (session) {
+    if (action==='scenery' && session.scene==='rest' && !session.fading) changeLandscape()
     if (action==='windowMode' && bridge && !session.fading) {
       session.compact=!session.compact
       showWindowMode()
