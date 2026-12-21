@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
@@ -99,8 +100,25 @@ namespace Interlude
             await Until(() => !compact && paused && locked && curtains.Count == System.Windows.Forms.Screen.AllScreens.Length - 1, "restore cover while paused");
             await core.ExecuteScriptAsync("act('resume');session.start-=25000;render();true");
             if (await core.ExecuteScriptAsync("session.completed && !!byId('restClock')") != "true") throw new Exception("Free rest");
+            await Until(() => landscapes.Length >= 3, "wallpaper allocation");
+            if (new HashSet<string>(landscapes).Count != landscapes.Length) throw new Exception("Duplicate wallpaper");
+            using (var screen = new Curtain(new System.Drawing.Rectangle(-20000, -20000, 640, 360), Dismiss))
+            {
+                screen.Show();
+                screen.Display(counter);
+                screen.ShowPhoto(landscapes[1], core.Environment);
+                var view = screen.Controls.OfType<Microsoft.Web.WebView2.WinForms.WebView2>().Single();
+                await Until(() => screen.Controls[0] == view, "secondary wallpaper page");
+                await UntilPhoto(view.CoreWebView2, landscapes[1]);
+                string previous = landscapes[1];
+                await core.ExecuteScriptAsync("act('scenery');true");
+                await Until(() => landscapes[1] != previous, "change wallpapers");
+                screen.ShowPhoto(landscapes[1], core.Environment);
+                await UntilPhoto(view.CoreWebView2, landscapes[1]);
+            }
             await core.ExecuteScriptAsync("act('skip');true");
             await Until(() => !locked, "unlock");
+            if (landscapes.Length != 0) throw new Exception("Stale wallpaper");
             HidePanel();
             await core.ExecuteScriptAsync("scheduleFocus(8000);home();notify();true");
             await Until(() => plan.deadline - Program.Now < 9000, "hidden timer");
@@ -122,6 +140,17 @@ namespace Interlude
             Activity.Mirroring();
             File.WriteAllText(Program.Report, "PASS: Interlude " + Program.Version + " WebView2, tray reopen, reminder, cover, pause, free rest, hidden notice, scheduled break, return to tray, snooze, activity and release checks");
             Quit();
+        }
+
+        private async Task UntilPhoto(Microsoft.Web.WebView2.Core.CoreWebView2 core, string expected)
+        {
+            const string source = "document.querySelector('main').previousElementSibling?.getAttribute('src')";
+            long limit = Program.Now + 5000;
+            while (await core.ExecuteScriptAsync(source) != json.Serialize(expected))
+            {
+                if (Program.Now >= limit) throw new Exception("Secondary wallpaper did not load: " + expected);
+                await Task.Delay(50);
+            }
         }
     }
 }

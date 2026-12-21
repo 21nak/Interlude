@@ -1,7 +1,11 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 namespace Interlude
 {
@@ -46,6 +50,9 @@ namespace Interlude
     internal sealed class Curtain : Overlay
     {
         private readonly Label countdown;
+        private WebView2 backdrop;
+        private string photo;
+        private bool ready;
         internal Curtain(Rectangle bounds, Action dismiss)
         {
             Bounds = bounds;
@@ -55,7 +62,61 @@ namespace Interlude
             FormClosing += (sender, args) => { if (args.CloseReason == CloseReason.UserClosing) { args.Cancel = true; dismiss(); } };
         }
 
-        internal void Display(string text) { countdown.Text = text; }
+        internal void Display(string text)
+        {
+            countdown.Text = text;
+            RefreshPhoto();
+        }
+
+        private void RefreshPhoto()
+        {
+            if (!ready || IsDisposed) return;
+            var message = new JavaScriptSerializer().Serialize(new { photo, counter = countdown.Text });
+            try { backdrop.CoreWebView2.PostWebMessageAsJson(message); }
+            catch (Exception error) when (error is InvalidOperationException || error is System.Runtime.InteropServices.COMException)
+            {
+                ShowCountdown();
+            }
+        }
+
+        private void ShowCountdown()
+        {
+            ready = false;
+            if (!IsDisposed) countdown.BringToFront();
+        }
+
+        internal async void ShowPhoto(string path, CoreWebView2Environment environment)
+        {
+            photo = path;
+            if (backdrop != null) { RefreshPhoto(); return; }
+            const string entry = "https://" + Desktop.Host + "/backdrop.html";
+            backdrop = new WebView2 { Dock = DockStyle.Fill, TabStop = false, Enabled = false, DefaultBackgroundColor = BackColor };
+            Controls.Add(backdrop);
+            try
+            {
+                await backdrop.EnsureCoreWebView2Async(environment);
+                if (IsDisposed) return;
+                var core = backdrop.CoreWebView2;
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.AreDevToolsEnabled = false;
+                core.Settings.AreHostObjectsAllowed = false;
+                core.Settings.IsZoomControlEnabled = false;
+                core.SetVirtualHostNameToFolderMapping(Desktop.Host, Path.Combine(Application.StartupPath, "web"), CoreWebView2HostResourceAccessKind.Deny);
+                core.NavigationStarting += (sender, args) => args.Cancel = args.Uri != entry;
+                core.NavigationCompleted += (sender, args) => {
+                    if (!args.IsSuccess || IsDisposed) return;
+                    ready = true;
+                    backdrop.BringToFront();
+                    RefreshPhoto();
+                };
+                core.ProcessFailed += (sender, args) => ShowCountdown();
+                core.Navigate(entry);
+            }
+            catch (Exception error) when (error is InvalidOperationException || error is System.Runtime.InteropServices.COMException || error is OperationCanceledException)
+            {
+                ShowCountdown();
+            }
+        }
     }
 
     internal sealed class Banner : Overlay

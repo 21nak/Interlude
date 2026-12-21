@@ -45,6 +45,75 @@ scenario('离线风景跨时段自动切换，换图保留计时，图片缺失�
   assert.equal(await page.locator('.rest .valley').isVisible(),true)
   await click('skip')
 })
+scenario('自由休息给每块屏幕分配不同的风景，换图、暂停和跨时段都不重置计时',async({page,inspect,click,seek})=>{
+  await page.addInitScript(()=>{
+    window.scenes=[]
+    Date.prototype.getHours=()=>16
+    window.webkit={messageHandlers:{interlude:{postMessage:message=>{
+      if (message.command==='scenery') scenes.push(message.photos)
+    }}}}
+  })
+  await page.reload()
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await inspect(()=>{prefs.sound=false;start('eye')})
+  assert.equal(await inspect(()=>scenes.length),0)
+  await seek(30)
+  const snapshot=async(number,period,count)=>{
+    await page.waitForFunction(expected=>scenes.length===expected,number)
+    const photos=await inspect(()=>scenes.at(-1))
+    assert.equal(photos[0],await page.locator('img.landscape').getAttribute('src'))
+    assert.equal(new Set(photos).size,50)
+    assert.equal(photos.length,50)
+    assert.ok(photos.slice(0,count).every(photo=>photo.startsWith(`scenery/${period}-`)))
+    return photos
+  }
+  const first=await snapshot(1,'afternoon',13)
+  const start=await inspect(()=>session.start)
+  await click('scenery')
+  const second=await snapshot(2,'afternoon',13)
+  assert.ok(second.every((photo,index)=>photo!==first[index]))
+  await inspect(()=>{act('scenery');act('scenery');act('scenery')})
+  const latest=await snapshot(3,'afternoon',13)
+  assert.ok(latest.every((photo,index)=>photo!==second[index]))
+  assert.equal(await inspect(()=>session.start),start)
+  await click('pause');await click('windowMode');await click('windowMode')
+  assert.equal(await inspect(()=>scenes.length),3)
+  await inspect(()=>{Date.prototype.getHours=()=>17})
+  await click('pause')
+  await snapshot(4,'evening',12)
+  await click('skip')
+  assert.equal(await inspect(()=>session),null)
+})
+scenario('Windows 副屏等比铺满，更新倒计时不重新加载图片，失败保留上张',async({page,inspect})=>{
+  await page.setViewportSize({width:720,height:1280})
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.addInitScript(()=>{
+    window.chrome ??= {}
+    window.chrome.webview=new EventTarget()
+    window.sync=data=>chrome.webview.dispatchEvent(new MessageEvent('message',{data}))
+  })
+  await page.goto(pathToFileURL(path.resolve(__dirname,'../src/web/backdrop.html')).href)
+  await inspect(()=>sync({photo:'scenery/night-03.webp',counter:'间奏 · 04:00'}))
+  await page.waitForSelector('img[src="scenery/night-03.webp"]')
+  assert.deepEqual(await inspect(()=>{
+    const image=document.querySelector('img')
+    window.original=image
+    return [image.width,image.height,getComputedStyle(image).objectFit]
+  }),[720,1280,'cover'])
+  await inspect(()=>sync({photo:'scenery/night-03.webp',counter:'已暂停'}))
+  assert.equal(await page.locator('main').textContent(),'已暂停')
+  assert.equal(await inspect(()=>original===document.querySelector('img')),true)
+  const failure=page.waitForEvent('requestfailed',request=>request.url().endsWith('/night-99.webp'))
+  await inspect(()=>sync({photo:'scenery/night-99.webp',counter:'间奏 · 03:59'}))
+  await failure
+  assert.equal(await inspect(()=>original.isConnected),true)
+  await inspect(()=>{
+    sync({photo:'scenery/night-06.webp',counter:'间奏 · 03:58'})
+    sync({photo:'scenery/night-07.webp',counter:'间奏 · 03:58'})
+  })
+  await page.waitForSelector('img[src="scenery/night-07.webp"]')
+  assert.equal(await page.locator('img').count(),1)
+})
 scenario('右下角小窗默认关闭，设置可取消并保存，临时切换不改下一轮',async({page,inspect,click,seek})=>{
   assert.equal(await page.locator('[data-act=windowMode]').count(),0)
   await page.addInitScript(()=>{

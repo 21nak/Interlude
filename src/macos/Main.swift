@@ -68,7 +68,8 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var outside = false
     private var player: Player!
     private var curtains: [NSWindow] = []
-    private var secondary: [NSTextField] = []
+    private var secondary: [RestBackdrop] = []
+    private var landscapes: [String] = []
     private var trainingDisplay: CGDirectDisplayID?
     private var priorApp: NSRunningApplication?
     private var restoreWindow = false
@@ -638,14 +639,11 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 player.frame = NSRect(origin: .zero, size: frame.size)
                 configureTrainingWindow(window)
             } else {
-                let label = NSTextField(labelWithString: entering ? "间奏 · 休息中" : "间奏 · 休息中     " + lastText)
-                label.font = .monospacedDigitSystemFont(ofSize: 26, weight: .medium)
-                label.textColor = .white.withAlphaComponent(0.75)
-                label.alignment = .center
-                label.frame = NSRect(x: 0, y: monitor.frame.height/2-18, width: monitor.frame.width, height: 40)
-                label.autoresizingMask = [.width, .minYMargin, .maxYMargin]
-                window.contentView?.addSubview(label)
-                secondary.append(label)
+                let backdrop = RestBackdrop(frame: NSRect(origin: .zero, size: frame.size))
+                backdrop.countdown.stringValue = entering ? "间奏 · 休息中" : "间奏 · 休息中     " + lastText
+                if landscapes.indices.contains(index) { backdrop.display(landscapes[index]) }
+                window.contentView = backdrop
+                secondary.append(backdrop)
             }
             curtains.append(window)
             if !verifying && entering {
@@ -687,6 +685,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         curtains.forEach { $0.orderOut(nil) }
         curtains.removeAll()
         secondary.removeAll()
+        landscapes.removeAll()
     }
 
     @objc private func screensChanged() {
@@ -773,13 +772,17 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 curtains.forEach { $0.animator().alphaValue = 0 }
             }
         case "unlock": uncover()
+        case "scenery" where locked:
+            guard let photos = data["photos"] as? [String] else { return }
+            landscapes = photos
+            for (backdrop, path) in zip(secondary, photos.dropFirst()) { backdrop.display(path) }
         case "tick" where locked:
             lastPulse = Date()
             paused = data["paused"] as? Bool ?? false
             let left = data["left"] as? Int ?? 0
             let text = paused ? "已暂停" : String(format: "%02d:%02d", left/60, left%60)
             display(text)
-            secondary.forEach { $0.stringValue = "间奏 · 休息中     " + text }
+            secondary.forEach { $0.countdown.stringValue = "间奏 · 休息中     " + text }
         case "quit": quit()
         case "closePanel": hidePanel()
         default: break
@@ -894,6 +897,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             player.evaluateJavaScript("prefs.sound=false;deadline=Date.now()-1;notify()")
         case (1,"lock"):
             precondition(locked && !curtains.isEmpty && curtains.count == NSScreen.screens.count)
+            precondition(landscapes.isEmpty && secondary.allSatisfy { !$0.hasPhoto })
             precondition(curtains.allSatisfy { window in NSScreen.screens.contains { $0.frame == window.frame } && !window.isVisible })
             print("Offscreen curtains: \(curtains.count), sizes: \(curtains.map { $0.frame.size })")
             let original = curtains
@@ -958,10 +962,23 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 precondition(result as? Bool == true, "WKWebView verification failed: \(String(describing: error))")
                 guard let self else { return }
                 precondition(self.locked && self.curtains.count == NSScreen.screens.count && self.lastText == "00:10")
-                precondition(self.secondary.allSatisfy { $0.stringValue.contains("00:10") })
+                precondition(self.secondary.allSatisfy { $0.countdown.stringValue.contains("00:10") })
                 print("PASS: native lessons, shared break budget, free rest with synchronized displays")
-                self.previewStep = 20
-                self.player.evaluateJavaScript("pause();act('windowMode')")
+            }
+        case (2,"scenery"):
+            previewStep = 20
+            Task {
+                await verifyLandscapes()
+                let displays = NSScreen.screens
+                if displays.count > 1, let primary = displays.first(where: { $0.displayID == trainingDisplay }) {
+                    layoutCurtains(on: [primary])
+                    precondition(secondary.isEmpty && !landscapes.isEmpty)
+                    layoutCurtains(on: displays)
+                    precondition(secondary.count == displays.count - 1)
+                    await verifyLandscapes()
+                    print("PASS: restore secondary wallpapers after disconnect and reconnect during free rest")
+                }
+                _ = try await player.evaluateJavaScript("pause();act('windowMode')")
             }
         case (20,"windowMode"):
             precondition(compact && locked && paused && curtains.count == 1 && secondary.isEmpty)
@@ -975,12 +992,15 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         case (21,"windowMode"):
             precondition(!compact && locked && paused && curtains.count == NSScreen.screens.count)
             precondition(secondary.count == curtains.count - 1 && player.window === curtains.first)
-            precondition(secondary.allSatisfy { $0.stringValue.contains("已暂停") })
+            precondition(secondary.allSatisfy { $0.countdown.stringValue.contains("已暂停") })
             print("PASS: corner placement, secondary screen removal and fullscreen restore while paused")
-            previewStep = 2
-            player.evaluateJavaScript("pause();session.start-=10010;render()")
+            Task {
+                await verifyLandscapes()
+                previewStep = 2
+                _ = try await player.evaluateJavaScript("pause();session.start-=10010;render()")
+            }
         case (2,"schedule") where !locked:
-            precondition(curtains.isEmpty && player.window === main && deadline > 0)
+            precondition(curtains.isEmpty && landscapes.isEmpty && player.window === main && deadline > 0)
             print("PASS: scheduled lock, layout, completion, restore, restart")
             previewStep = 22
             player.evaluateJavaScript("prefs.compact=true;start('foot')")
@@ -994,6 +1014,16 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             exit(0)
         default: break
         }
+    }
+
+    private func verifyLandscapes() async {
+        precondition(landscapes.count >= curtains.count && Set(landscapes).count == landscapes.count)
+        for (index, backdrop) in secondary.enumerated() {
+            await backdrop.loading?.value
+            precondition(backdrop.source == landscapes[index + 1] && backdrop.hasPhoto)
+            precondition(backdrop.bounds.size == curtains[index + 1].frame.size)
+        }
+        print("PASS: distinct rest wallpapers across \(curtains.count) screens: \(landscapes.prefix(curtains.count))")
     }
 
     private func verifyActivity() {

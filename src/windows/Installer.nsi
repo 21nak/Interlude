@@ -89,6 +89,7 @@ FunctionEnd
   Delete "$INSTDIR\WebView2-NOTICE.txt"
   Delete "$INSTDIR\web\index.html"
   Delete "$INSTDIR\web\app.js"
+  Delete "$INSTDIR\web\backdrop.html"
   Delete "$INSTDIR\web\scenery\morning-??.webp"
   Delete "$INSTDIR\web\scenery\afternoon-??.webp"
   Delete "$INSTDIR\web\scenery\evening-??.webp"

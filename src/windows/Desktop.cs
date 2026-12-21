@@ -15,7 +15,7 @@ namespace Interlude
 {
     internal sealed partial class Desktop : Overlay
     {
-        private const string Host = "interlude.example";
+        internal const string Host = "interlude.example";
         private const string Entry = "https://" + Host + "/index.html";
         [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
         internal static float ScaleAt(IntPtr window) => Math.Max(1f, GetDpiForWindow(window) / 96f);
@@ -25,6 +25,7 @@ namespace Interlude
         private readonly Timer clock = new Timer { Interval = 250 };
         private readonly Banner banner = new Banner();
         private readonly List<Curtain> curtains = new List<Curtain>();
+        private string[] landscapes = Array.Empty<string>();
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private readonly Updates updates;
         private readonly bool background;
@@ -52,6 +53,7 @@ namespace Interlude
             public int left { get; set; }
             public bool paused { get; set; }
             public bool compact { get; set; }
+            public string[] photos { get; set; }
             public string text { get; set; }
             public int minutes { get; set; }
             public int volume { get; set; }
@@ -223,6 +225,11 @@ namespace Interlude
                     compact = data.compact;
                     LayoutScreens();
                     break;
+                case "scenery":
+                    if (!locked || data.photos == null) break;
+                    landscapes = data.photos;
+                    ShowLandscapes();
+                    break;
                 case "tick":
                     lastPulse = Program.Now;
                     paused = data.paused;
@@ -277,7 +284,14 @@ namespace Interlude
                 cover.Display(counter);
                 cover.Show();
             }
+            ShowLandscapes();
             ShowPanel();
+        }
+
+        private void ShowLandscapes()
+        {
+            for (int index = 0; index < curtains.Count && index + 1 < landscapes.Length; index++)
+                curtains[index].ShowPhoto(landscapes[index + 1], web.CoreWebView2.Environment);
         }
 
         private void ClearScreens()
@@ -292,6 +306,7 @@ namespace Interlude
             if (compact && !ContainsFocus) show = false;
             compact = false;
             locked = false;
+            landscapes = Array.Empty<string>();
             ClearScreens();
             Hide();
             SetPanelBounds();

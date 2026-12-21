@@ -61,6 +61,9 @@ prefs.speed=100
 prefs.guided=true
 prefs.compact=false
 const landscapeCounts={morning:13,afternoon:13,evening:12,night:12}
+const landscapeGroups=Object.fromEntries(Object.entries(landscapeCounts).map(([period,count])=>[
+  period,Array.from({length:count},(_,index)=>`scenery/${period}-${String(index+1).padStart(2,'0')}.webp`)
+]))
 prefs.landscapeHistory={}
 const durationFor=kind=>kind==='foot'?lessons.foot.duration*100/prefs.speed:lessons[kind].duration
 prefs.notice=15
@@ -1091,10 +1094,27 @@ function nextLandscape(period) {
   const available=Array.from({length:count},(_,index)=>index+1).filter(number=>!excluded.includes(number))
   const selected=available[Math.floor(Math.random()*available.length)]
   prefs.landscapeHistory[period]=complete?[selected]:[...history,selected]
-  return `scenery/${period}-${String(selected).padStart(2,'0')}.webp`
+  return landscapeGroups[period][selected-1]
+}
+function displayLandscapes(period,primary) {
+  if (!session.deck?.includes(primary)) {
+    const deck=[...landscapeGroups[period]]
+    for (let end=deck.length-1;end>0;end--) {
+      const choice=Math.floor(Math.random()*(end+1))
+      const swap=deck[end]
+      deck[end]=deck[choice]
+      deck[choice]=swap
+    }
+    session.deck=deck
+  }
+  const start=session.deck.indexOf(primary)
+  const rotate=photos=>[...photos.slice(start),...photos.slice(0,start)]
+  const remaining=Object.keys(landscapeGroups).filter(group=>group!==period).flatMap(group=>landscapeGroups[group])
+  return [...rotate(session.deck),...rotate(remaining)]
 }
 function changeLandscape(period=landscapePeriod()) {
   session.landscapePeriod=period
+  const source=nextLandscape(period)
   const photo=new Image()
   photo.alt=''
   photo.className='landscape'
@@ -1108,8 +1128,9 @@ function changeLandscape(period=landscapePeriod()) {
       if (reducedMotion.matches) previous.remove()
       else photo.onanimationend=()=>previous.remove()
     } else app.prepend(photo)
+    if (bridge) send('scenery',{photos:displayLandscapes(period,source)})
   }
-  photo.src=nextLandscape(period)
+  photo.src=source
   save()
 }
 function prepareScene(scene) {
