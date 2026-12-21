@@ -337,7 +337,7 @@ function setUpdateState(info) {
 function renderUpdates() {
   clearTimeout(updateWaitTimer)
   if (!updateState) return
-  const {installed,automatic,available,checkedAt,outcome,checking,blockedUntil=0}=updateState
+  const {installed,automatic,available,checkedAt,outcome,checking,phase,blockedUntil=0}=updateState
   const title=app.querySelector('.panel .line.title')
   if (title && available && !byId('updateBadge')) {
     title.insertAdjacentHTML('beforeend','<button class="nextMark" id="updateBadge" data-act="updates">有新版</button>')
@@ -357,13 +357,16 @@ function renderUpdates() {
   byId('installedVersion').textContent=installed
   byId('automaticChecks').checked=automatic
   byId('lastCheck').textContent=checkedAt?new Date(checkedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'尚未检查'
-  byId('updateStatus').textContent=checking?'正在检查更新…':messages[outcome]
+  const stages={downloading:`正在下载并验证 ${available}…`,ready:`${available} 已就绪，收起面板后自动安装并重启`,failed:'自动更新失败，已保留当前版本。可手动下载。'}
+  byId('updateStatus').textContent=stages[phase] || (checking?'正在检查更新…':messages[outcome])
+  byId('checkUpdates').hidden=phase==='ready'
   byId('checkUpdates').disabled=checking || waiting
+  byId('installUpdate').hidden=phase!=='ready'
   const showRelease=!!available || ['rateLimited','unavailable','invalid'].includes(outcome)
   byId('checkUpdates').classList.toggle('save',!showRelease)
   const waitLabel=remaining>60000?`${Math.ceil(remaining/60000)} 分钟后`:`${Math.ceil(remaining/1000)} 秒后`
-  byId('checkUpdates').textContent=checking?'检查中…':waiting?waitLabel:'检查更新'
-  byId('openRelease').hidden=!showRelease
+  byId('checkUpdates').textContent=phase==='downloading'?'下载中…':checking?'检查中…':waiting?waitLabel:'检查更新'
+  byId('openRelease').hidden=!showRelease || phase==='ready'
   byId('openRelease').textContent=available?`查看 ${available}`:'打开发布页'
 }
 function showUpdates() {
@@ -371,11 +374,11 @@ function showUpdates() {
   dialog('软件更新',`<div class="sheet">
     <div class="group"><div class="row"><strong>间奏 · Interlude</strong><span class="dim" id="installedVersion"></span></div>
     <div class="row"><span id="updateStatus" role="status" aria-live="polite">正在读取版本…</span></div></div>
-    <div class="group"><label class="row">自动检查更新<input type="checkbox" role="switch" id="automaticChecks"></label>
+    <div class="group"><label class="row">自动检查并安装更新<input type="checkbox" role="switch" id="automaticChecks"></label>
     <div class="row"><span>上次检查</span><span id="lastCheck" class="dim"></span></div></div>
-    <p class="hint">每天检查一次正式版。发现新版时只在面板和菜单中提示，不会自动下载或安装。</p>
-    <p class="hint">直接查询 GitHub 公开发布信息，无需登录，不会上传你的设置和训练记录。</p></div>
-    <div class="actions"><button data-act="close">关闭</button><button id="checkUpdates" data-act="checkUpdates">检查更新</button><button class="save" id="openRelease" data-act="openRelease" hidden></button></div>`)
+    <p class="hint">每天检查正式版，后台下载并验证签名。面板关闭后自动安装并重启，避开休息和已识别的会议。</p>
+    <p class="hint">关闭后仅手动检查，不会自动安装。无需登录 GitHub。</p></div>
+    <div class="actions"><button data-act="close">关闭</button><button id="checkUpdates" data-act="checkUpdates">检查更新</button><button class="save" id="openRelease" data-act="openRelease" hidden></button><button class="save" id="installUpdate" data-act="installUpdate" hidden>收起并安装</button></div>`)
   byId('automaticChecks').onchange=event=>send('setAutomaticChecks',{enabled:event.target.checked})
   renderUpdates()
 }
@@ -1333,6 +1336,7 @@ function act(action,control) {
   else if (action==='settings') settings()
   else if (action==='help') help()
   else if (action==='updates') showUpdates()
+  else if (action==='installUpdate' && updateState?.phase==='ready' && updateState.automatic) send('closePanel')
   else if (action==='checkUpdates' && !updateState?.checking && !(updateState?.blockedUntil>Date.now())) send('checkUpdates')
   else if (action==='openRelease' && updateState) send('openRelease')
   else if (action==='listen' && byId('sound').checked) ringTrainingBell()

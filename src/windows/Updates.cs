@@ -2,6 +2,9 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -16,6 +19,9 @@ namespace Interlude
         private readonly Action changed;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         public State Current { get; private set; }
+        private string pending;
+        private Asset expected;
+        private System.Threading.CancellationTokenSource downloading;
 
         internal sealed class State
         {
@@ -27,6 +33,7 @@ namespace Interlude
             public int consecutiveLimits { get; set; }
             public string outcome { get; set; } = "idle";
             public bool checking { get; set; }
+            public string phase { get; set; } = "";
 
             public long blockedUntil => BlockedUntil(Program.Now);
 
@@ -55,12 +62,31 @@ namespace Interlude
             }
         }
 
-        private sealed class Asset
+        internal sealed class Asset
         {
             public string name { get; set; }
             public string state { get; set; }
             public long size { get; set; }
             public string sha256 { get; set; }
+            public string signature { get; set; }
+
+            internal bool Authenticated()
+            {
+                if (state != "uploaded" || size <= 0 || size > 268435456 || sha256?.Length != 64 ||
+                    !sha256.All(Uri.IsHexDigit) || string.IsNullOrEmpty(signature)) return false;
+                using (var rsa = new RSACng())
+                {
+                    rsa.ImportParameters(new RSAParameters { Modulus = Convert.FromBase64String(UpdateKey.Modulus), Exponent = new byte[] { 1, 0, 1 } });
+                    var message = Encoding.UTF8.GetBytes("Interlude/v1\n" + name + "\n" + size.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n" + sha256);
+                    return rsa.VerifyData(message, Convert.FromBase64String(signature), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                }
+            }
+
+            internal bool Matches(Stream input)
+            {
+                using (var hash = SHA256.Create())
+                    return input.Length == size && BitConverter.ToString(hash.ComputeHash(input)).Replace("-", "").ToLowerInvariant() == sha256;
+            }
         }
 
         private sealed class Release
@@ -102,6 +128,9 @@ namespace Interlude
             }
             Current = saved?.installed == Program.Version ? saved : new State { installed = Program.Version, automatic = saved?.automatic ?? true };
             Current.checking = false;
+            Current.phase = "";
+            foreach (var file in Directory.EnumerateFiles(folder, "update-*.exe"))
+                if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(file).Substring(7), "N", out _)) DeleteDownload(file);
             if (!Valid(Current.available) || new Version(Current.available) <= new Version(Program.Version)) Current.available = "";
         }
 
@@ -115,13 +144,15 @@ namespace Interlude
         public void SetAutomatic(bool enabled)
         {
             Current.automatic = enabled;
+            if (!enabled) Discard();
             Save();
             Schedule();
         }
 
         public void Schedule()
         {
-            if (Current.Due(Program.Now)) Check();
+            if (pending != null || !Current.automatic || Current.checking) return;
+            if (Current.Due(Program.Now) || (Current.outcome == "available" && Current.blockedUntil <= Program.Now)) Check();
         }
 
         internal static long? LimitDeadline(HttpResponseMessage response, string body, long now)
@@ -167,11 +198,110 @@ namespace Interlude
             throw new HttpRequestException("Unexpected release redirect");
         }
 
+        private static void DeleteDownload(string path)
+        {
+            try { if (path != null) File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private void Discard()
+        {
+            downloading?.Cancel();
+            DeleteDownload(pending);
+            pending = null;
+            expected = null;
+            Current.phase = "";
+        }
+
+        private async Task Prepare(string body, string version)
+        {
+            string name = "Interlude-" + version + "-Windows-x64.exe";
+            var asset = json.Deserialize<Release>(body).assets.Single(item => item?.name == name);
+            if (!asset.Authenticated()) throw new InvalidDataException();
+            var source = new Uri(Releases + "download/v" + version + "/" + name);
+            var url = source;
+            string path = Path.Combine(Program.Data, "update-" + Guid.NewGuid().ToString("N") + ".exe");
+            try
+            {
+                downloading = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(30));
+                await Download(asset, url, path, downloading.Token);
+                downloading.Token.ThrowIfCancellationRequested();
+                expected = asset;
+                pending = path;
+                Current.phase = "ready";
+            }
+            finally
+            {
+                downloading?.Dispose();
+                downloading = null;
+                if (pending == null) DeleteDownload(path);
+            }
+        }
+
+        private static async Task Download(Asset asset, Uri source, string path, System.Threading.CancellationToken token)
+        {
+            var url = source;
+            using (var client = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false, UseDefaultCredentials = false }))
+            {
+                client.Timeout = TimeSpan.FromMinutes(30);
+                for (int count = 0; count < 5 && (url == source || Trusted(url)); count++)
+                using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
+                {
+                    int code = (int)response.StatusCode;
+                    if (code >= 300 && code < 400 && response.Headers.Location != null) { url = new Uri(url, response.Headers.Location); continue; }
+                    if (code != 200 || (response.Content.Headers.ContentLength ?? asset.size) != asset.size) throw new InvalidDataException();
+                    using (var input = await response.Content.ReadAsStreamAsync())
+                    using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, true))
+                    {
+                        var buffer = new byte[81920];
+                        int read;
+                        while ((read = await input.ReadAsync(buffer, 0, buffer.Length, token)) > 0)
+                        {
+                            if (output.Position + read > asset.size) throw new InvalidDataException();
+                            await output.WriteAsync(buffer, 0, read, token);
+                        }
+                        output.Position = 0;
+                        if (!asset.Matches(output)) throw new InvalidDataException();
+                    }
+                    return;
+                }
+            }
+            throw new InvalidDataException();
+        }
+
+        internal bool InstallIfReady()
+        {
+            if (!Current.automatic || Current.checking || expected == null || pending == null) return false;
+            try
+            {
+                string target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Interlude", "Interlude.exe");
+                if (!string.Equals(target, System.Windows.Forms.Application.ExecutablePath, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+                using (var file = File.OpenRead(pending))
+                {
+                    if (!expected.Matches(file)) throw new InvalidDataException();
+                    using (var process = Process.Start(new ProcessStartInfo(pending, "/S /UPDATE") { UseShellExecute = false }))
+                        if (process == null) throw new InvalidOperationException();
+                }
+                return true;
+            }
+            catch (Exception)
+            {
+                Discard();
+                Current.phase = "failed";
+                Current.outcome = "unavailable";
+                Current.checkedAt = Program.Now;
+                Save();
+                return false;
+            }
+        }
+
         public async void Check()
         {
-            if (Current.checking) return;
+            if (Current.checking || pending != null) return;
             if (Current.blockedUntil > Program.Now) { changed(); return; }
             Current.checking = true;
+            Current.phase = "";
             changed();
             try
             {
@@ -191,6 +321,17 @@ namespace Interlude
                         if (version == null) { Current.outcome = "invalid"; return; }
                         Current.available = new Version(version) > new Version(Program.Version) ? version : "";
                         Current.outcome = Current.available == "" ? "current" : "available";
+                        if (Current.automatic && Current.available != "")
+                        {
+                            Current.phase = "downloading";
+                            changed();
+                            try { await Prepare(body, version); }
+                            catch (Exception)
+                            {
+                                Discard();
+                                if (Current.automatic) { Current.phase = "failed"; Current.outcome = "unavailable"; }
+                            }
+                        }
                     }
                 }
             }

@@ -1,4 +1,6 @@
 import Foundation
+import Security
+import CryptoKit
 
 enum ReleaseFeed {
     static let repository = "IdleGoethe/Interlude"
@@ -10,12 +12,29 @@ enum ReleaseFeed {
         case unavailable, invalid
     }
 
-    private struct Release: Decodable {
+    struct Release: Decodable {
         struct Asset: Decodable {
             let name: String
             let state: String
             let size: Int
             let sha256: String
+            let signature: String?
+
+            var authenticated: Bool {
+                guard state == "uploaded", (1...268435456).contains(size), sha256.utf8.count == 64,
+                      sha256.allSatisfy(\.isHexDigit), let signature, let bytes = Data(base64Encoded: signature),
+                      let keyData = Data(base64Encoded: updatePublicKey),
+                      let key = SecKeyCreateWithData(keyData as CFData, [kSecAttrKeyType: kSecAttrKeyTypeRSA,
+                          kSecAttrKeyClass: kSecAttrKeyClassPublic] as CFDictionary, nil) else { return false }
+                let message = Data("Interlude/v1\n\(name)\n\(size)\n\(sha256)".utf8)
+                return SecKeyVerifySignature(key, .rsaSignatureMessagePKCS1v15SHA256, message as CFData, bytes as CFData, nil)
+            }
+
+            func verify(_ file: URL) throws {
+                let data = try Data(contentsOf: file, options: .mappedIfSafe)
+                guard authenticated, data.count == size,
+                      SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256 else { throw URLError(.cannotDecodeContentData) }
+            }
         }
 
         let tag_name: String
@@ -104,7 +123,9 @@ enum ReleaseFeed {
         return parse(data)
     }
 
-    static func fetch() async -> Result {
+    static func fetch() async -> Result { await fetchInfo().0 }
+
+    static func fetchInfo() async -> (Result, Release.Asset?) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCredentialStorage = nil
         configuration.httpCookieStorage = nil
@@ -114,10 +135,27 @@ enum ReleaseFeed {
         defer { session.finishTasksAndInvalidate() }
         do {
             let (data, response) = try await session.data(for: request)
-            return result(data: data, response: response)
+            let status = result(data: data, response: response)
+            guard case .release(let version) = status else { return (status, nil) }
+            return (status, try JSONDecoder().decode(Release.self, from: data).assets.first { $0.name == "Interlude-\(version)-Universal.dmg" })
         } catch {
-            return .unavailable
+            return (.unavailable, nil)
         }
+    }
+
+    static func download(_ asset: Release.Asset, version: String) async throws -> URL {
+        guard asset.authenticated, components(version) != nil, asset.name == "Interlude-\(version)-Universal.dmg" else { throw URLError(.badURL) }
+        let source = releases.appendingPathComponent("download/v\(version)/\(asset.name)")
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.timeoutIntervalForResource = 1800
+        let session = URLSession(configuration: config, delegate: Redirects(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (file, response) = try await session.download(from: source)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == source || trusted(response.url) else { throw URLError(.badServerResponse) }
+        try asset.verify(file)
+        return file
     }
 }
 
@@ -184,14 +222,19 @@ struct UpdateState: Codable {
 @MainActor
 final class UpdateChecker: NSObject {
     private let defaults: UserDefaults
-    private let fetch: @Sendable () async -> ReleaseFeed.Result
+    private let fetch: @Sendable () async -> (ReleaseFeed.Result, ReleaseFeed.Release.Asset?)
+    private var downloadTask: Task<URL, Error>?
+    var prepare: ((String, ReleaseFeed.Release.Asset) async throws -> URL)?
+    private(set) var pending: URL?
+    private(set) var phase = ""
     private let key = "InterludeUpdateState"
     private var timer: Timer?
     private(set) var state: UpdateState
     private(set) var checking = false
     var didChange: (() -> Void)?
 
-    init(version: String, defaults: UserDefaults = .standard, fetch: @escaping @Sendable () async -> ReleaseFeed.Result = { await ReleaseFeed.fetch() }) {
+    init(version: String, defaults: UserDefaults = .standard,
+         fetch: @escaping @Sendable () async -> (ReleaseFeed.Result, ReleaseFeed.Release.Asset?) = { await ReleaseFeed.fetchInfo() }) {
         self.defaults = defaults
         self.fetch = fetch
         let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(UpdateState.self, from: $0) }
@@ -211,6 +254,23 @@ final class UpdateChecker: NSObject {
 
     func setAutomatic(_ enabled: Bool) {
         state.automatic = enabled
+        if !enabled { discard() }
+        persist()
+        schedule()
+    }
+
+    private func discard() {
+        downloadTask?.cancel()
+        if let pending { try? FileManager.default.removeItem(at: pending) }
+        pending = nil
+        phase = ""
+    }
+
+    func installFailed() {
+        discard()
+        phase = "failed"
+        state.outcome = .unavailable
+        state.checkedAt = Date().timeIntervalSince1970
         persist()
         schedule()
     }
@@ -223,8 +283,9 @@ final class UpdateChecker: NSObject {
     @objc func schedule() {
         timer?.invalidate()
         timer = nil
-        guard state.automatic, !checking else { return }
-        let delay = state.delay(at: Date().timeIntervalSince1970)
+        guard state.automatic, !checking, pending == nil else { return }
+        let now = Date().timeIntervalSince1970
+        let delay = state.outcome == .available && prepare != nil ? max(0, state.blockedUntil(at: now) - now) : state.delay(at: now)
         if delay == 0 { check(); return }
         let next = Timer(fireAt: Date(timeIntervalSinceNow: delay), interval: 0, target: self, selector: #selector(schedule), userInfo: nil, repeats: false)
         next.tolerance = min(60, delay / 10)
@@ -233,14 +294,38 @@ final class UpdateChecker: NSObject {
     }
 
     func check() {
-        guard !checking else { return }
+        guard !checking, pending == nil else { return }
         let now = Date().timeIntervalSince1970
         guard state.blockedUntil(at: now) <= now else { didChange?(); return }
         checking = true
         didChange?()
         Task {
-            let result = await fetch()
+            let (result, asset) = await fetch()
             state.record(result, at: Date().timeIntervalSince1970)
+            phase = ""
+            if state.automatic, !state.available.isEmpty, let prepare, case .release(let version) = result {
+                guard let asset, asset.authenticated, asset.name == "Interlude-\(version)-Universal.dmg" else {
+                    checking = false
+                    installFailed()
+                    return
+                }
+                phase = "downloading"
+                didChange?()
+                let task = Task { try await prepare(version, asset) }
+                downloadTask = task
+                defer { downloadTask = nil }
+                do {
+                    pending = try await task.value
+                    phase = "ready"
+                    if !state.automatic || task.isCancelled { discard() }
+                } catch {
+                    if state.automatic && !task.isCancelled {
+                        checking = false
+                        installFailed()
+                        return
+                    }
+                }
+            }
             checking = false
             persist()
             schedule()

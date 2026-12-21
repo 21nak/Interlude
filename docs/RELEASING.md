@@ -10,6 +10,10 @@
 
 ## 准备版本
 
+正式发布需使用原更新签名私钥 `~/.config/interlude/update-signing.pem`（RSA-3072，PKCS#8，权限 600）。维护者应离线加密备份，不上传到仓库、CI、安装包或 Release。仅在可信本机、审核过的代码上执行打包和发布脚本。更换电脑先安全恢复同一密钥；丢失密钥后不能直接换公钥让已安装客户端信任新版，需要手动升级或先用旧密钥签发过渡版本。
+
+`scripts/manifest.cjs` 核对两端内置公钥，为每个附件签署 UTF-8 `Interlude/v1\n文件名\n字节数\n小写SHA256`（LF 分隔，末尾无换行；RSA PKCS#1 v1.5 / SHA-256，Base64）。`npm run release` 会验证签名并隔离演练 DMG 替换和回退。首次从 0.2.3 升级仍需手动安装，请在发布说明中注明旧开关现在会自动安装并重启。
+
 1. 更新 `src/macos/Info.plist` 的 `CFBundleShortVersionString`（`X.Y.Z`）和递增的 `CFBundleVersion`（整数）。不要更改应用标识。
 2. 将未发布条目整理到下方新版本，保留空的「未发布」。最近版本在前，历史记录保留。按以下结构将占位文字换成实际说明：
 

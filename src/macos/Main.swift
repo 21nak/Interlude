@@ -38,6 +38,7 @@ final class Player: WKWebView {
 final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     private lazy var updates = UpdateChecker(version: version)
+    private var relaunching = false
     private let verifying = CommandLine.arguments.contains("--verify")
     private var backgroundLaunch = CommandLine.arguments.contains("--background")
     private var status: NSStatusItem?
@@ -130,6 +131,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         configureReminder()
         if !verifying {
             updates.didChange = { [weak self] in self?.syncUpdates() }
+            updates.prepare = UpdateInstaller.prepare
             let iconName = "InterludeIcon"
             UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position \(iconName)": 190.0])
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -213,11 +215,36 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         return ["间奏", lastText, update, "点按打开，右键显示菜单"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
+    private func installIfReady() {
+        guard !relaunching, updates.state.automatic, let work = updates.pending,
+              !main.isVisible, !toast.isVisible, !reminder.isVisible, !locked, !mirroring, pauseReason != .meeting,
+              deadline == 0 || deadline > Date().timeIntervalSince1970 * 1000 + Double(noticeSeconds + 15) * 1000 else { return }
+        let target = Bundle.main.bundleURL
+        guard UpdateInstaller.swap(work, target: target) else { updates.installFailed(); return }
+        relaunching = true
+        let config = NSWorkspace.OpenConfiguration()
+        config.arguments = ["--background"]
+        config.createsNewApplicationInstance = true
+        config.activates = false
+        NSWorkspace.shared.openApplication(at: target, configuration: config) { application, error in
+            DispatchQueue.main.async {
+                if error != nil || application == nil {
+                    self.relaunching = false
+                    if UpdateInstaller.swap(work, target: target) { self.updates.installFailed() }
+                    else { self.relaunching = true }
+                    return
+                }
+                try? FileManager.default.removeItem(at: work)
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
     private func syncUpdates() {
         guard !verifying, started else { return }
         let state = updates.state
         let info: [String: Any] = ["installed": version, "automatic": state.automatic, "available": state.available,
-                                   "checkedAt": state.checkedAt * 1000, "outcome": state.outcome.rawValue, "checking": updates.checking,
+                                   "checkedAt": state.checkedAt * 1000, "outcome": state.outcome.rawValue, "checking": updates.checking, "phase": updates.phase,
                                    "blockedUntil": state.blockedUntil(at: Date().timeIntervalSince1970) * 1000]
         status?.button?.toolTip = statusHint
         player.callAsyncJavaScript("setUpdateState(info)", arguments: ["info": info], in: nil, in: .page, completionHandler: nil)
@@ -315,7 +342,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             menu.addItem(.separator())
             if updates.state.releaseURL != nil { add("查看新版 \(updates.state.available)…", #selector(openRelease)) }
             add(updates.checking ? "正在检查更新…" : "检查更新…", #selector(checkForUpdates))
-            add("自动检查更新", #selector(toggleAutomaticChecks))
+            add("自动检查并安装更新", #selector(toggleAutomaticChecks))
             menu.items.last?.state = updates.state.automatic ? .on : .off
         }
         menu.addItem(.separator())
@@ -506,6 +533,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             }
             if mirrored && !locked { display("投屏中"); toast.orderOut(nil); return }
             if reason == .none { setActivity(.none) }
+            installIfReady()
         }
         if locked {
             if !paused && Date().timeIntervalSince(lastPulse) > 8 { skip() }

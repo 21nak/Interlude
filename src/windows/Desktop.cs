@@ -157,7 +157,7 @@ namespace Interlude
                 menu.Items.Add(new ToolStripMenuItem("开机自启", null, (sender, args) => ToggleStartup(!Program.Startup)) { Checked = Program.Startup });
                 if (updates.Current.available != "") menu.Items.Add("查看新版 " + updates.Current.available, null, (sender, args) => updates.OpenRelease());
                 menu.Items.Add("检查更新…", null, (sender, args) => { ShowPanel(); Script("showUpdates()"); updates.Check(); });
-                menu.Items.Add(new ToolStripMenuItem("自动检查更新", null, (sender, args) => updates.SetAutomatic(!updates.Current.automatic)) { Checked = updates.Current.automatic });
+                menu.Items.Add(new ToolStripMenuItem("自动检查并安装更新", null, (sender, args) => updates.SetAutomatic(!updates.Current.automatic)) { Checked = updates.Current.automatic });
             }
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出间奏", null, (sender, args) => Quit());
@@ -376,6 +376,8 @@ namespace Interlude
                 return;
             }
             int seconds = (int)Math.Max(0, Math.Ceiling((plan.deadline - now) / 1000.0));
+            if (!Program.Verify && !Visible && !mirrored && !probing && reason != "meeting" && !banner.Visible &&
+                (plan.deadline == 0 || seconds > plan.notice + 15) && updates.InstallIfReady()) { Quit(); return; }
             string status = mirrored ? "投屏中" : reason == "meeting" ? meeting + "会议中" : reason == "idle" ? "离席中" :
                 plan.outside ? "非工作时段" : plan.manualHold ? "已暂停" : string.Format("{0:00}:{1:00}", seconds / 60, seconds % 60);
             tray.Text = "间奏 · " + status + (updates.Current.available != "" ? " · 有新版" : "");

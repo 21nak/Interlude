@@ -68,12 +68,12 @@ struct UpdateTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let legacy = #"{"installed":"0.1.2","automatic":false,"available":"","checkedAt":123,"outcome":"missingCLI"}"#
         defaults.set(Data(legacy.utf8), forKey: "InterludeUpdateState")
-        let migrated = UpdateChecker(version: "0.1.3", defaults: defaults) { .unavailable }
+        let migrated = UpdateChecker(version: "0.1.3", defaults: defaults) { (.unavailable, nil) }
         migrated.schedule()
         precondition(!migrated.state.automatic && !migrated.checking && migrated.state.outcome == .idle)
         defaults.removeObject(forKey: "InterludeUpdateState")
         print("PASS: preserve opt-out when upgrading from 0.1.2 without GitHub CLI")
-        let checker = UpdateChecker(version: "0.1.2", defaults: defaults) { .release("0.1.3") }
+        let checker = UpdateChecker(version: "0.1.2", defaults: defaults) { (.release("0.1.3"), nil) }
         var starts = 0
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             checker.didChange = {
@@ -88,10 +88,10 @@ struct UpdateTests {
         checker.schedule()
         precondition(!checker.checking)
         checker.setAutomatic(false)
-        let restored = UpdateChecker(version: "0.1.2", defaults: defaults) { .unavailable }
+        let restored = UpdateChecker(version: "0.1.2", defaults: defaults) { (.unavailable, nil) }
         restored.schedule()
         precondition(!restored.state.automatic && !restored.checking && restored.state.releaseURL != nil)
-        let upgraded = UpdateChecker(version: "0.1.3", defaults: defaults) { .release("0.1.3") }
+        let upgraded = UpdateChecker(version: "0.1.3", defaults: defaults) { (.release("0.1.3"), nil) }
         upgraded.schedule()
         precondition(!upgraded.checking && upgraded.state.releaseURL == nil && !upgraded.state.automatic)
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -119,6 +119,41 @@ struct UpdateTests {
         if let index = CommandLine.arguments.firstIndex(of: "--manifest") {
             let data = try! Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
             precondition(ReleaseFeed.parse(data) == .release(CommandLine.arguments[index + 2]))
+            let release = try! JSONDecoder().decode(ReleaseFeed.Release.self, from: data)
+            let folder = URL(fileURLWithPath: CommandLine.arguments[index + 1]).deletingLastPathComponent()
+            for asset in release.assets {
+                precondition(asset.authenticated)
+                try! asset.verify(folder.appendingPathComponent(asset.name))
+                let altered = ReleaseFeed.Release.Asset(name: asset.name + "x", state: asset.state, size: asset.size, sha256: asset.sha256, signature: asset.signature)
+                precondition(!altered.authenticated)
+                precondition((try? asset.verify(folder.appendingPathComponent("latest.json"))) == nil)
+            }
+            let test = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try! FileManager.default.createDirectory(at: test, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: test) }
+            let target = test.appendingPathComponent("间奏.app")
+            try! FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+            let package = release.assets.first { $0.name.hasSuffix(".dmg") }!
+            defaults.removeObject(forKey: "InterludeUpdateState")
+            let candidate = CommandLine.arguments[index + 2]
+            let update = UpdateChecker(version: "0.0.0", defaults: defaults) { (.release(candidate), package) }
+            update.prepare = { version, asset in
+                try UpdateInstaller.stage(folder.appendingPathComponent(asset.name), version: version, target: target)
+            }
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                update.didChange = { if !update.checking { done.resume() } }
+                update.schedule()
+            }
+            update.didChange = nil
+            precondition(update.phase == "ready")
+            let staged = update.pending!
+            precondition(UpdateInstaller.swap(staged, target: target))
+            precondition(FileManager.default.fileExists(atPath: target.appendingPathComponent("Contents/MacOS/Interlude").path))
+            precondition(UpdateInstaller.swap(staged, target: target))
+            precondition(try! FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+            update.setAutomatic(false)
+            precondition(update.pending == nil && !FileManager.default.fileExists(atPath: staged.path))
+            print("PASS: signed assets, tamper rejection, isolated install and rollback")
             print("PASS: generated latest.json")
         }
         if CommandLine.arguments.contains("--live") {

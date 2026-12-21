@@ -58,6 +58,22 @@ if ($VerifyInstall) {
         if ($retry.ExitCode) { throw "Reinstall after unlock failed: $($retry.ExitCode)" }
         Write-Host 'PASS: first install with unrelated marker, locked upgrade and uninstall, retry after unlock'
     } finally { $legacyMarker.Dispose() }
+    $data = "$env:LOCALAPPDATA\Interlude\Data"
+    New-Item -Type Directory -Force -Path $data | Out-Null
+    Set-Content "$data/updates.json" (@{ installed = $version; automatic = $false } | ConvertTo-Json) -Encoding utf8
+    $hold = [System.IO.File]::Open($executable, 'Open', 'Read', 'Read')
+    try {
+        $upgrade = Start-Process $installer -ArgumentList '/S /UPDATE' -PassThru
+        Start-Sleep -Seconds 2
+        if ($upgrade.HasExited) { throw 'Automatic installer did not wait for the running application' }
+    } finally { $hold.Dispose() }
+    if (!$upgrade.WaitForExit(90000) -or $upgrade.ExitCode) { throw 'Automatic installation failed' }
+    Start-Sleep -Seconds 3
+    $relaunched = @(Get-Process Interlude -ErrorAction SilentlyContinue | Where-Object Path -eq $executable)
+    if ($relaunched.Count -ne 1) { throw 'Automatic installer did not restart Interlude' }
+    $relaunched[0].Kill()
+    if (!$relaunched[0].WaitForExit(10000)) { throw 'Restarted process did not exit' }
+    Write-Host 'PASS: silent upgrade waits for unlock and restarts Interlude'
     Get-ChildItem $app -File -Recurse | ForEach-Object {
         $copy = Join-Path $installed ($_.FullName.Substring($app.Length + 1))
         if ((Get-FileHash $copy).Hash -ne (Get-FileHash $_.FullName).Hash) { throw "Mismatch: $copy" }

@@ -721,7 +721,7 @@ scenario('预览使用当前提醒音量，保存不重置计时，静音独立�
   await inspect(()=>{prefs.sound=false;reminderCooldown=0;prefs.reminders[0].due=1;tick(true);tick(true)})
   assert.deepEqual(await inspect(()=>alerts.map(message=>message.volume)),[0,25])
 })
-scenario('后台检查只显示新版标记，不打断专注、不自动下载，更新入口由用户触发',async({page,click,inspect})=>{
+scenario('自动更新显示下载、待重启和失败状态，不打断专注或打开网页',async({page,click,inspect})=>{
   await page.addInitScript(()=>{
     window.events=[]
     window.webkit={messageHandlers:{interlude:{postMessage:data=>events.push(data)}}}
@@ -736,6 +736,15 @@ scenario('后台检查只显示新版标记，不打断专注、不自动下载�
   assert.equal(await page.locator('#updateBadge').count(),1)
   await page.click('#updateBadge')
   assert.match(await page.locator('#updateStatus').innerText(),/发现新版本 0\.1\.10/)
+  await inspect(()=>setUpdateState({...updateState,phase:'downloading',checking:true}))
+  assert.match(await page.locator('#updateStatus').innerText(),/下载并验证/)
+  await inspect(()=>setUpdateState({...updateState,phase:'ready',checking:false}))
+  assert.equal(await page.locator('#checkUpdates').isVisible(),false)
+  assert.match(await page.locator('#updateStatus').innerText(),/重启/)
+  await click('installUpdate')
+  assert.deepEqual(await inspect(()=>events.at(-1)),{command:'closePanel'})
+  await inspect(()=>setUpdateState({...updateState,phase:'failed'}))
+  assert.match(await page.locator('#updateStatus').innerText(),/保留当前版本/)
   await click('openRelease')
   assert.deepEqual(await inspect(()=>events.at(-1)),{command:'openRelease'})
   await page.uncheck('#automaticChecks')
