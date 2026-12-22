@@ -63,7 +63,15 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         guard let url = Bundle.main.url(forResource: "Chime", withExtension: "wav") else { return nil }
         return try? AVAudioPlayer(contentsOf: url)
     }()
-    private var sleeping = false
+    private static let screenLock = Notification.Name("com.apple.screenIsLocked")
+    private static let wakeEvents: [Notification.Name: Notification.Name] = [
+        NSWorkspace.willSleepNotification: NSWorkspace.didWakeNotification,
+        NSWorkspace.screensDidSleepNotification: NSWorkspace.screensDidWakeNotification,
+        NSWorkspace.sessionDidResignActiveNotification: NSWorkspace.sessionDidBecomeActiveNotification,
+        screenLock: Notification.Name("com.apple.screenIsUnlocked")
+    ]
+    private var pendingWake = Set<Notification.Name>()
+    private var sleeping: Bool { !pendingWake.isEmpty }
     private var mirroring = false
     private var outside = false
     private var player: Player!
@@ -82,6 +90,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var lastCall = Date.distantPast
     private var paused = false
     private var waitingSince: TimeInterval?
+    private var inputAfterWake: TimeInterval = 0
     private var secondaryStatus: String {
         waitingSince == nil ? "间奏 · 休息中     " + lastText : "休息结束 · 移动鼠标或按任意键返回"
     }
@@ -149,17 +158,25 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(rest), name: NSWorkspace.willSleepNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(rest), name: NSWorkspace.screensDidSleepNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wake), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        for (sleep, wake) in Self.wakeEvents {
+            for name in [sleep, wake] {
+                if sleep == Self.screenLock {
+                    DistributedNotificationCenter.default().addObserver(self, selector: #selector(powerChanged), name: name, object: nil, suspensionBehavior: .deliverImmediately)
+                } else {
+                    NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(powerChanged), name: name, object: nil)
+                }
+            }
+        }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             if event.modifierFlags.contains(.command) {
                 if event.keyCode == 12 { self.quit(); return nil }
                 if event.keyCode == 13 && !self.locked { self.hidePanel(); return nil }
             }
-            if self.locked && event.keyCode == 53 { self.skip(); return nil }
+            if self.locked && event.keyCode == 53 {
+                if self.pauseReason != .sleep && event.timestamp >= self.inputAfterWake { self.skip() }
+                return nil
+            }
             return event
         }
         let timer = Timer(timeInterval: 0.25, target: self, selector: #selector(update), userInfo: nil, repeats: true)
@@ -371,21 +388,25 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         player.evaluateJavaScript("if(session)act('skip')")
     }
     private func checkRestInput(at uptime: TimeInterval, inactive: TimeInterval) {
-        guard let waitingSince, inactive < uptime - waitingSince else { return }
+        guard !sleeping, pauseReason == .none, let waitingSince, inactive < uptime - max(waitingSince, inputAfterWake) else { return }
         uncover()
         player.evaluateJavaScript("returnFromRest()")
     }
-    @objc private func rest() {
-        guard !sleeping else { return }
-        sleeping = true
-        meetingMonitor.reset()
-        setActivity(.sleep)
-    }
-    @objc private func wake() {
-        guard sleeping else { return }
-        sleeping = false
-        if !verifying { updates.schedule() }
-        update()
+    @objc private func powerChanged(_ notification: Notification) {
+        let wasSleeping = sleeping
+        if let wake = Self.wakeEvents[notification.name] {
+            pendingWake.insert(wake)
+        } else {
+            pendingWake.remove(notification.name)
+        }
+        guard sleeping != wasSleeping else { return }
+        if sleeping {
+            meetingMonitor.reset()
+            setActivity(.sleep)
+        } else {
+            if !verifying { updates.schedule() }
+            update()
+        }
     }
 
     private func setActivity(_ reason: PauseReason) {
@@ -398,7 +419,14 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         reminderAt = 0
         toast.orderOut(nil)
         dismissReminder()
-        if locked { uncover() }
+        if locked && reason == .none {
+            lastPulse = Date()
+            inputAfterWake = ProcessInfo.processInfo.systemUptime + 1.5
+            layoutCurtains(on: NSScreen.screens, switching: true)
+            if !verifying { curtains.forEach { $0.orderFrontRegardless() } }
+        } else if locked && reason != .sleep {
+            uncover()
+        }
         player.evaluateJavaScript("setActivity('\(reason.rawValue)',\(timestamp),'\(appName)')")
     }
 
@@ -700,6 +728,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     }
 
     @objc private func screensChanged() {
+        guard !sleeping else { return }
         update()
         guard locked else { return }
         layoutCurtains(on: NSScreen.screens)
@@ -709,6 +738,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         guard locked else { return }
         locked = false
         waitingSince = nil
+        inputAfterWake = 0
         let wasCompact = compact
         compact = false
         clearCurtains()
@@ -996,6 +1026,13 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             guard let monitor = NSScreen.screens.first(where: { $0.displayID == trainingDisplay }), let window = curtains.first else { fatalError("Missing training display") }
             precondition(window.frame == trainingFrame(on: monitor) && window.frame.maxX == monitor.visibleFrame.maxX - 16 && window.frame.minY == monitor.visibleFrame.minY + 16)
             precondition(player.window === window && player.frame.size == window.frame.size)
+            setActivity(.sleep)
+            guard locked && compact && paused && player.window === window else {
+                print("FAIL: sleep dismissed the paused corner break")
+                exit(1)
+            }
+            setActivity(.none)
+            precondition(locked && compact && paused && player.window === window)
             layoutCurtains(on: [monitor])
             precondition(curtains.first === window && secondary.isEmpty)
             previewStep = 21
@@ -1017,8 +1054,25 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             checkRestInput(at: since + 60, inactive: 61)
             precondition(locked && !paused && deadline == 0 && lastText == "休息结束")
             precondition(curtains.count == NSScreen.screens.count && secondary.allSatisfy { $0.hasPhoto && $0.countdown.stringValue.contains("按任意键") })
+            let photos = landscapes
+            let original = curtains
+            for name in [Self.screenLock, NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification,
+                         NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+                powerChanged(Notification(name: name))
+                checkRestInput(at: since + 60, inactive: 0)
+                precondition(sleeping && pauseReason == .sleep && locked && landscapes == photos)
+            }
+            powerChanged(Notification(name: Notification.Name("com.apple.screenIsUnlocked")))
+            precondition(!sleeping)
+            setActivity(.none)
+            let wake = ProcessInfo.processInfo.systemUptime
+            checkRestInput(at: wake + 0.25, inactive: 0)
+            checkRestInput(at: wake + 3, inactive: 2.8)
+            precondition(locked && waitingSince != nil && lastPulse.timeIntervalSinceNow > -8)
+            precondition(curtains.elementsEqual(original, by: { $0 === $1 }) && landscapes == photos)
+            print("PASS: lock, display sleep and system sleep preserve wallpapers until a fresh post-unlock input")
             previewStep = 24
-            checkRestInput(at: since + 60, inactive: 0.1)
+            checkRestInput(at: wake + 3, inactive: 0.1)
             print("PASS: wallpapers survive watchdog and pre-expiry input; new system input releases all screens")
         case (24,"schedule") where !locked:
             precondition(curtains.isEmpty && landscapes.isEmpty && waitingSince == nil && player.window === main && deadline > 0)

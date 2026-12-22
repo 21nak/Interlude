@@ -1006,6 +1006,13 @@ function setActivity(reason,now=Date.now(),appName='') {
     if (!pausedAt) pausedAt=now
     pending=false
     if (!bridge) byId('reminderBanner').hidePopover()
+    if (session && reason==='sleep') {
+      cancelAnimationFrame(frame)
+      silence()
+      fadeBus(bellBus)
+      session.beforeSleep=elapsedSeconds(session.lastFrame)
+      return
+    }
     if (session) return finish('skip')
   } else {
     const offset=now-pausedAt
@@ -1014,14 +1021,33 @@ function setActivity(reason,now=Date.now(),appName='') {
     pausedAt=0
     skipMissedReminders()
     save()
+    if (session) return resumeBreak(offset)
   }
   home();notify()
   if (modal.open && byId('reminderRows')) {
     for (const row of byId('reminderRows').children) row.oninput()
   }
 }
-function elapsedSeconds() {
-  return Math.max(0,((session.paused??performance.now())-session.start)/1000)
+function elapsedSeconds(now=performance.now()) {
+  return Math.max(0,((session.paused??now)-session.start)/1000)
+}
+function resumeBreak(sleepDuration) {
+  const now=performance.now()
+  session.inputAfter=now+1500
+  if (session.scene==='waiting') return
+  if (session.paused===null) {
+    const elapsed=session.beforeSleep+Math.max(0,sleepDuration)/1000
+    if (elapsed>=session.limit) return waitForReturn(false)
+    session.lastFrame=now
+    session.start=now-(session.completed?elapsed:session.beforeSleep)*1000
+    if (!session.completed) {
+      session.paused=now
+      session.last=-1
+      render()
+      pauseView(true)
+    }
+  }
+  animate()
 }
 function footViewport() {
   return session.compact?'0 8 400 170':'0 0 400 310'
@@ -1180,13 +1206,13 @@ function prepareScene(scene) {
     target.innerHTML=`<div class="row"><span>${lesson.name}</span><span id="caption"></span><span id="left"></span></div><div class="segments">${segments.map(length=>`<span style="flex:${length}"><i></i></span>`).join('')}</div><div class="digits" id="score"></div><h1 id="move"></h1><p class="sub" id="instruction"></p>${lesson.hold?stretchDemo(kind):track(kind==='lift')}${guide}`
   }
 }
-function waitForReturn() {
+function waitForReturn(ring=true) {
   prepareScene('rest')
   if (!session.photo) changeLandscape()
   session.scene='waiting'
   cancelAnimationFrame(frame)
   silence()
-  if (prefs.sound) ringTrainingBell()
+  if (ring && prefs.sound) ringTrainingBell()
   document.body.classList.remove('stopped')
   document.body.classList.add('waiting')
   document.title='间奏 · 休息结束'
@@ -1202,10 +1228,11 @@ function returnFromRest(event) {
   if (session?.scene!=='waiting' || event?.isTrusted===false) return
   event?.preventDefault()
   event?.stopImmediatePropagation()
+  if (pauseReason==='sleep' || (event && performance.now()<session.inputAfter)) return
   finish('done')
 }
 function render() {
-  if (session.scene==='waiting') return
+  if (session.scene==='waiting' || pauseReason==='sleep') return
   const seconds=elapsedSeconds()
   const kind=session.kind
   const duration=durationFor(kind)
@@ -1325,6 +1352,7 @@ function declineNotice(expectedDeadline) {
   home();notify()
 }
 function act(action,control) {
+  if (session && pauseReason==='sleep') return
   if (session?.scene==='waiting') {
     if (action==='skip') returnFromRest()
     return
@@ -1435,7 +1463,7 @@ function tick(nativeWake=false) {
   showTime()
 }
 function animate() {
-  if (!session || session.scene==='waiting') return
+  if (!session || session.scene==='waiting' || pauseReason==='sleep') return
   const now=performance.now()
   if (session.paused===null) {
     if (!session.completed && session.lastFrame!=null && now-session.lastFrame>2500) {

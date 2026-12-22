@@ -775,14 +775,89 @@ scenario('小窗到点等滚轮或点击，原先手动暂停的专注不会自�
   await page.mouse.down();await page.mouse.up()
   assert.deepEqual(await inspect(()=>[session,held,modal.open,today().length]),[null,420000,false,2])
 })
-scenario('休息结束等待返回时，会议、睡眠和镜像投屏仍优先，下一轮不会被旧输入关闭',async({page,inspect,seek})=>{
+scenario('休息结束再锁屏，解锁按键和鼠标余动不收起原图，下一次输入才开始专注',async({page,inspect,seek})=>{
+  await page.addInitScript(()=>{
+    window.events=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:data=>events.push(data.command)}}}
+  })
+  await page.reload()
+  await inspect(()=>{
+    window.bells=0;ringTrainingBell=()=>bells++
+    prefs.sound=true;start('eye')
+  })
+  await seek(301);await page.waitForSelector('img.landscape')
+  await inspect(()=>{
+    window.photo=session.photo;window.stamp=performance.now();performance.now=()=>stamp
+    setActivity('sleep')
+  })
+  await page.keyboard.press('Enter')
+  assert.equal(await inspect(()=>session?.scene),'waiting')
+  await inspect(()=>setActivity(''))
+  await page.mouse.move(22,30);await page.keyboard.press('Enter')
+  assert.deepEqual(await inspect(()=>[session?.scene,photo.isConnected,bells,today().length,events.filter(command=>command==='unlock').length,localStorage.getItem(timerKey)]),['waiting',true,1,1,0,null])
+  await inspect(()=>{window.stamp+=2000;tick(true)})
+  assert.equal(await inspect(()=>session?.scene),'waiting')
+  await page.mouse.move(23,30)
+  assert.deepEqual(await inspect(()=>[session,remaining(),bells,events.filter(command=>command==='unlock').length]),[null,1500,1,1])
+})
+scenario('小窗锁屏期间自由休息继续计时，跨过结束点只保留壁纸，不补响铃或提醒',async({page,inspect,seek})=>{
+  await page.addInitScript(()=>{
+    window.chrome ??= {};window.chrome.webview={postMessage:()=>{}}
+  })
+  await page.reload()
+  await inspect(()=>{
+    window.stamp=1000;performance.now=()=>stamp
+    window.now=Date.now();Date.now=()=>window.now
+    window.bells=0;ringTrainingBell=()=>bells++
+    prefs.reminders[0].due=now+64000;prefs.compact=true;prefs.sound=true;start('eye')
+  })
+  await seek(100);await page.waitForSelector('img.landscape')
+  assert.deepEqual(await inspect(()=>{
+    window.photo=session.photo;setActivity('sleep');window.now+=60000;setActivity('')
+    return [session?.scene,session?.compact,byId('restClock')?.textContent,photo.isConnected]
+  }),['rest',true,'02:20',true])
+  assert.deepEqual(await inspect(()=>{
+    setActivity('sleep');window.now+=100000;window.stamp+=100000;setActivity('sleep');setActivity('')
+    return [byId('restClock')?.textContent,session?.photo===photo]
+  }),['00:40',true])
+  assert.deepEqual(await inspect(()=>{
+    setActivity('sleep');window.now+=60000;setActivity('');tick(true)
+    return [session?.scene,session?.compact,session?.photo===photo,today().length,bells,nextReminderTime()]
+  }),['waiting',true,true,1,0,0])
+  await page.mouse.wheel(0,20)
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+  assert.equal(await inspect(()=>session?.scene),'waiting')
+  await inspect(()=>{window.stamp+=2000});await page.keyboard.press('Space')
+  assert.deepEqual(await inspect(()=>[session,remaining(),nextReminderTime()-Date.now(),bells]),[null,1500,64000,0])
+})
+scenario('锁屏不虚记跟练，不解除手动暂停，休息超时则直接等待返回',async({inspect,seek})=>{
+  await inspect(()=>{prefs.sound=false;held=420000;start('foot')})
+  await seek(10)
+  assert.deepEqual(await inspect(()=>{
+    const now=Date.now();setActivity('sleep',now);setActivity('',now+30000)
+    return [session?.kind,session?.paused!=null,byId('paused')?.hidden,today().length]
+  }),['foot',true,false,0])
+  assert.equal(await inspect(()=>{
+    const before=elapsedSeconds();const now=Date.now();setActivity('sleep',now);setActivity('',now+3600000)
+    return session.paused!==null && elapsedSeconds()===before
+  }),true)
+  assert.deepEqual(await inspect(()=>{
+    act('resume');const now=Date.now();setActivity('sleep',now);setActivity('',now+3600000)
+    return [session?.scene,today().length,held]
+  }),['waiting',0,420000])
+})
+scenario('休息结束或锁屏期间，会议和镜像投屏仍优先，下一轮不会被旧输入关闭',async({page,inspect,seek})=>{
   await inspect(()=>{prefs.sound=false})
-  for (const reason of ['meeting','sleep','projecting']) {
+  for (const reason of ['meeting','projecting']) {
     await inspect(()=>start('eye'));await seek(301)
     assert.equal(await inspect(()=>session?.scene),'waiting')
     await page.evaluate(value=>value==='projecting'?projecting(true):setActivity(value),reason)
     assert.equal(await inspect(()=>session),null)
     await page.evaluate(value=>value==='projecting'?projecting(false):setActivity(''),reason)
+    await inspect(()=>start('eye'));await seek(301);await inspect(()=>setActivity('sleep'))
+    await page.evaluate(value=>value==='projecting'?projecting(true):setActivity(value),reason)
+    await inspect(()=>{setActivity('');projecting(false)})
+    assert.equal(await inspect(()=>session),null)
   }
   await inspect(()=>{start('foot');returnFromRest()})
   await page.mouse.move(90,80)

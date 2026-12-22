@@ -17,6 +17,10 @@ namespace Interlude
     {
         internal const string Host = "interlude.example";
         private const string Entry = "https://" + Host + "/index.html";
+        private const int PowerBroadcast = 0x0218, PowerSettingChange = 0x8013;
+        private static readonly Guid SessionDisplayStatus = new Guid("2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5");
+        [DllImport("user32.dll")] private static extern IntPtr RegisterPowerSettingNotification(IntPtr window, ref Guid setting, uint flags);
+        [DllImport("user32.dll")] private static extern bool UnregisterPowerSettingNotification(IntPtr registration);
         [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
         internal static float ScaleAt(IntPtr window) => Math.Max(1f, GetDpiForWindow(window) / 96f);
         private readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(24, 29, 42) };
@@ -33,7 +37,10 @@ namespace Interlude
         private MessageData plan;
         private bool locked, compact, paused, restorePanel, probing, suspended, sessionLocked, mirrored, exiting;
         private long lastPulse, nextProbe, nextWake, nextUpdate;
-        private uint? waitingSince;
+        private uint? waitingSince, resumedAt;
+        private IntPtr displayNotification;
+        private bool displayOff;
+        private bool Sleeping => suspended || sessionLocked || displayOff;
         private string reason = "", meeting = "", signalled = "", display, counter;
 
         private sealed class MessageData
@@ -315,6 +322,7 @@ namespace Interlude
             compact = false;
             locked = false;
             waitingSince = null;
+            resumedAt = null;
             landscapes = Array.Empty<string>();
             ClearScreens();
             Hide();
@@ -331,7 +339,42 @@ namespace Interlude
 
         private void ScreensChanged(object sender, EventArgs args)
         {
-            Post(() => { nextProbe = 0; if (locked) LayoutScreens(); else if (Visible) SetPanelBounds(); });
+            Post(() => {
+                nextProbe = 0;
+                if (Sleeping) return;
+                if (locked) LayoutScreens(); else if (Visible) SetPanelBounds();
+            });
+        }
+
+        protected override void OnHandleCreated(EventArgs args)
+        {
+            base.OnHandleCreated(args);
+            if (Program.Verify) return;
+            var setting = SessionDisplayStatus;
+            displayNotification = RegisterPowerSettingNotification(Handle, ref setting, 0);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs args)
+        {
+            if (displayNotification != IntPtr.Zero) UnregisterPowerSettingNotification(displayNotification);
+            displayNotification = IntPtr.Zero;
+            base.OnHandleDestroyed(args);
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == PowerBroadcast && message.WParam == (IntPtr)PowerSettingChange && message.LParam != IntPtr.Zero &&
+                Marshal.PtrToStructure<Guid>(message.LParam) == SessionDisplayStatus && Marshal.ReadInt32(message.LParam, 16) == 4)
+            {
+                bool off = Marshal.ReadInt32(message.LParam, 20) == 0;
+                Post(() => {
+                    if (off == displayOff) return;
+                    displayOff = off;
+                    nextProbe = 0;
+                    Pulse();
+                });
+            }
+            base.WndProc(ref message);
         }
 
         private void PowerChanged(object sender, PowerModeChangedEventArgs args)
@@ -377,9 +420,12 @@ namespace Interlude
 
         private void CheckBreak(long now, uint uptime, uint? inactive)
         {
+            if (Sleeping || reason == "sleep") return;
             if (waitingSince.HasValue)
             {
-                if (inactive < unchecked(uptime - waitingSince.Value))
+                long elapsed = unchecked(uptime - waitingSince.Value);
+                if (resumedAt.HasValue) elapsed = Math.Min(elapsed, unchecked(uptime - resumedAt.Value) - 1500L);
+                if (inactive < elapsed)
                 {
                     Uncover(restorePanel);
                     Script("returnFromRest()");
@@ -393,20 +439,27 @@ namespace Interlude
             if (plan == null || exiting) return;
             long now = Program.Now;
             banner.Expire();
-            if (!suspended && !sessionLocked && !probing && now >= nextProbe) { nextProbe = now + 1800; Probe(); }
+            if (!Sleeping && !probing && now >= nextProbe) { nextProbe = now + 1800; Probe(); }
             uint uptime = unchecked((uint)Environment.TickCount);
             uint? inactive = Activity.IdleMilliseconds();
-            string next = Activity.Reason(suspended || sessionLocked, meeting, plan.idleMinutes, inactive ?? 0, locked);
+            string next = Activity.Reason(Sleeping, meeting, plan.idleMinutes, inactive ?? 0, locked);
             if (reason != next || signalled != meeting)
             {
+                bool waking = reason == "sleep" && next == "";
                 reason = next;
                 signalled = meeting;
                 banner.Hide();
-                if (reason != "") Uncover(false);
+                if (locked && waking)
+                {
+                    lastPulse = now;
+                    resumedAt = uptime;
+                    LayoutScreens();
+                }
+                else if (reason != "" && reason != "sleep") Uncover(false);
                 Script("setActivity(" + json.Serialize(reason) + "," + now + "," + json.Serialize(meeting) + ")");
                 return;
             }
-            if (suspended || sessionLocked) return;
+            if (Sleeping) return;
             if (!Program.Verify && now >= nextUpdate) { nextUpdate = now + 30000; updates.Schedule(); }
             if (locked)
             {

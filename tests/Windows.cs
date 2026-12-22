@@ -96,6 +96,15 @@ namespace Interlude
             if (CompactBounds(new System.Drawing.Rectangle(-1920, 0, 1920, 1040), 1.5f) != new System.Drawing.Rectangle(-504, 488, 480, 528)) throw new Exception("Scaled corner");
             await core.ExecuteScriptAsync("act('pause');true");
             await Until(() => paused, "pause");
+            displayOff = true;
+            Pulse();
+            if (!locked || !compact || !paused || reason != "sleep") throw new Exception("Display sleep dismissed paused corner");
+            lastPulse = Program.Now - 60000;
+            displayOff = false;
+            nextProbe = long.MaxValue;
+            Pulse();
+            Pulse();
+            if (!locked || !compact || !paused || reason != "" || Program.Now - lastPulse > 8000) throw new Exception("Unlock lost paused corner");
             await core.ExecuteScriptAsync("act('windowMode');true");
             await Until(() => !compact && paused && locked && curtains.Count == System.Windows.Forms.Screen.AllScreens.Length - 1, "restore cover while paused");
             await core.ExecuteScriptAsync("act('resume');session.start-=25000;render();true");
@@ -123,7 +132,24 @@ namespace Interlude
             CheckBreak(lastPulse + 60000, later, 61000);
             CheckBreak(lastPulse + 60000, later, null);
             if (!locked || !counter.Contains("休息结束") || landscapes.Length == 0) throw new Exception("Wallpaper dismissed without new input");
-            CheckBreak(lastPulse + 60000, later, 100);
+            var photos = landscapes;
+            sessionLocked = true;
+            Pulse();
+            displayOff = true;
+            suspended = true;
+            Pulse();
+            suspended = false;
+            Pulse();
+            displayOff = false;
+            Pulse();
+            if (!locked || reason != "sleep" || !waitingSince.HasValue) throw new Exception("Resume dismissed locked wallpaper");
+            sessionLocked = false;
+            Pulse();
+            uint resumed = unchecked((uint)Environment.TickCount);
+            CheckBreak(Program.Now, unchecked(resumed + 250), 0);
+            CheckBreak(Program.Now, unchecked(resumed + 3000), 2800);
+            if (!locked || reason != "" || landscapes != photos || await core.ExecuteScriptAsync("session?.scene==='waiting'") != "true") throw new Exception("Unlock input dismissed wallpaper");
+            CheckBreak(Program.Now, unchecked(resumed + 3000), 100);
             await Until(() => !locked && plan != previousPlan && plan.deadline > Program.Now, "focus after new input");
             if (waitingSince.HasValue || landscapes.Length != 0) throw new Exception("Stale wallpaper");
             HidePanel();
@@ -145,7 +171,7 @@ namespace Interlude
             await Task.Run(() => Activity.Observe());
             Activity.IdleMilliseconds();
             Activity.Mirroring();
-            File.WriteAllText(Program.Report, "PASS: Interlude " + Program.Version + " WebView2, tray reopen, reminder, cover, pause, free rest, hidden notice, scheduled break, return to tray, snooze, activity and release checks");
+            File.WriteAllText(Program.Report, "PASS: Interlude " + Program.Version + " WebView2, tray reopen, reminder, cover, pause, free rest, display sleep, lock and unlock input, hidden notice, scheduled break, return to tray, snooze, activity and release checks");
             Quit();
         }
 
