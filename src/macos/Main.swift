@@ -81,6 +81,10 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var lastPulse = Date()
     private var lastCall = Date.distantPast
     private var paused = false
+    private var waitingSince: TimeInterval?
+    private var secondaryStatus: String {
+        waitingSince == nil ? "间奏 · 休息中     " + lastText : "休息结束 · 移动鼠标或按任意键返回"
+    }
     private var previewStep = 0
     private let toast = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 78), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
     private let notice = NSTextField(labelWithString: "")
@@ -327,7 +331,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         }
         menu.addItem(withTitle: "间奏 · Interlude \(version)", action: nil, keyEquivalent: "")
         add("打开间奏", #selector(showMain))
-        if locked { add("提前结束", #selector(skip)) }
+        if locked { add(waitingSince == nil ? "提前结束" : "返回桌面", #selector(skip)) }
         else {
             if pauseReason == .none && !mirroring {
                 add("立即休息", #selector(start))
@@ -364,7 +368,12 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     @objc private func skip() {
         guard locked else { return }
         uncover()
-        player.evaluateJavaScript("act('skip')")
+        player.evaluateJavaScript("if(session)act('skip')")
+    }
+    private func checkRestInput(at uptime: TimeInterval, inactive: TimeInterval) {
+        guard let waitingSince, inactive < uptime - waitingSince else { return }
+        uncover()
+        player.evaluateJavaScript("returnFromRest()")
     }
     @objc private func rest() {
         guard !sleeping else { return }
@@ -537,7 +546,9 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             installIfReady()
         }
         if locked {
-            if !paused && Date().timeIntervalSince(lastPulse) > 8 { skip() }
+            if waitingSince != nil {
+                if !verifying { checkRestInput(at: ProcessInfo.processInfo.systemUptime, inactive: PauseReason.inactiveSeconds) }
+            } else if !paused && Date().timeIntervalSince(lastPulse) > 8 { skip() }
             return
         }
         guard started else { return }
@@ -640,7 +651,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 configureTrainingWindow(window)
             } else {
                 let backdrop = RestBackdrop(frame: NSRect(origin: .zero, size: frame.size))
-                backdrop.countdown.stringValue = entering ? "间奏 · 休息中" : "间奏 · 休息中     " + lastText
+                backdrop.countdown.stringValue = entering ? "间奏 · 休息中" : secondaryStatus
                 if landscapes.indices.contains(index) { backdrop.display(landscapes[index]) }
                 window.contentView = backdrop
                 secondary.append(backdrop)
@@ -697,6 +708,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private func uncover() {
         guard locked else { return }
         locked = false
+        waitingSince = nil
         let wasCompact = compact
         compact = false
         clearCurtains()
@@ -766,23 +778,22 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             guard let requested = data["compact"] as? Bool, requested != compact else { return }
             compact = requested
             layoutCurtains(on: NSScreen.screens, switching: true)
-        case "fade" where locked && !verifying && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion:
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = min(max(data["duration"] as? Double ?? 0, 0), 0.32)
-                curtains.forEach { $0.animator().alphaValue = 0 }
-            }
+        case "awaitInput" where locked && waitingSince == nil:
+            waitingSince = ProcessInfo.processInfo.systemUptime
+            display("休息结束")
+            secondary.forEach { $0.countdown.stringValue = secondaryStatus }
         case "unlock": uncover()
         case "scenery" where locked:
             guard let photos = data["photos"] as? [String] else { return }
             landscapes = photos
             for (backdrop, path) in zip(secondary, photos.dropFirst()) { backdrop.display(path) }
-        case "tick" where locked:
+        case "tick" where locked && waitingSince == nil:
             lastPulse = Date()
             paused = data["paused"] as? Bool ?? false
             let left = data["left"] as? Int ?? 0
             let text = paused ? "已暂停" : String(format: "%02d:%02d", left/60, left%60)
             display(text)
-            secondary.forEach { $0.countdown.stringValue = "间奏 · 休息中     " + text }
+            secondary.forEach { $0.countdown.stringValue = secondaryStatus }
         case "quit": quit()
         case "closePanel": hidePanel()
         default: break
@@ -999,8 +1010,18 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 previewStep = 2
                 _ = try await player.evaluateJavaScript("pause();session.start-=10010;render()")
             }
-        case (2,"schedule") where !locked:
-            precondition(curtains.isEmpty && landscapes.isEmpty && player.window === main && deadline > 0)
+        case (2,"awaitInput"):
+            guard let since = waitingSince else { fatalError("Missing rest input baseline") }
+            lastPulse = Date(timeIntervalSinceNow: -60)
+            update()
+            checkRestInput(at: since + 60, inactive: 61)
+            precondition(locked && !paused && deadline == 0 && lastText == "休息结束")
+            precondition(curtains.count == NSScreen.screens.count && secondary.allSatisfy { $0.hasPhoto && $0.countdown.stringValue.contains("按任意键") })
+            previewStep = 24
+            checkRestInput(at: since + 60, inactive: 0.1)
+            print("PASS: wallpapers survive watchdog and pre-expiry input; new system input releases all screens")
+        case (24,"schedule") where !locked:
+            precondition(curtains.isEmpty && landscapes.isEmpty && waitingSince == nil && player.window === main && deadline > 0)
             print("PASS: scheduled lock, layout, completion, restore, restart")
             previewStep = 22
             player.evaluateJavaScript("prefs.compact=true;start('foot')")

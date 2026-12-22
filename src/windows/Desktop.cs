@@ -33,6 +33,7 @@ namespace Interlude
         private MessageData plan;
         private bool locked, compact, paused, restorePanel, probing, suspended, sessionLocked, mirrored, exiting;
         private long lastPulse, nextProbe, nextWake, nextUpdate;
+        private uint? waitingSince;
         private string reason = "", meeting = "", signalled = "", display, counter;
 
         private sealed class MessageData
@@ -150,7 +151,7 @@ namespace Interlude
             }
             menu.Items.Add("间奏 · " + Program.Version, null, (sender, args) => ShowPanel());
             menu.Items.Add(new ToolStripSeparator());
-            if (locked) menu.Items.Add("结束休息", null, (sender, args) => Dismiss());
+            if (locked) menu.Items.Add(waitingSince.HasValue ? "返回桌面" : "结束休息", null, (sender, args) => Dismiss());
             else if (plan != null)
             {
                 menu.Items.Add("立即休息", null, (sender, args) => Script("act('start')")).Enabled = reason == "" && !mirrored;
@@ -230,7 +231,14 @@ namespace Interlude
                     landscapes = data.photos;
                     ShowLandscapes();
                     break;
+                case "awaitInput":
+                    if (!locked || waitingSince.HasValue) break;
+                    waitingSince = unchecked((uint)Environment.TickCount);
+                    counter = "休息结束 · 移动鼠标或按任意键返回";
+                    foreach (var cover in curtains) cover.Display(counter);
+                    break;
                 case "tick":
+                    if (!locked || waitingSince.HasValue) break;
                     lastPulse = Program.Now;
                     paused = data.paused;
                     counter = paused ? "已暂停" : string.Format("间奏 · {0:00}:{1:00}", data.left / 60, data.left % 60);
@@ -306,6 +314,7 @@ namespace Interlude
             if (compact && !ContainsFocus) show = false;
             compact = false;
             locked = false;
+            waitingSince = null;
             landscapes = Array.Empty<string>();
             ClearScreens();
             Hide();
@@ -366,13 +375,28 @@ namespace Interlude
             finally { probing = false; }
         }
 
+        private void CheckBreak(long now, uint uptime, uint? inactive)
+        {
+            if (waitingSince.HasValue)
+            {
+                if (inactive < unchecked(uptime - waitingSince.Value))
+                {
+                    Uncover(restorePanel);
+                    Script("returnFromRest()");
+                }
+            }
+            else if (!paused && now - lastPulse > 8000) Dismiss();
+        }
+
         private void Pulse()
         {
             if (plan == null || exiting) return;
             long now = Program.Now;
             banner.Expire();
             if (!suspended && !sessionLocked && !probing && now >= nextProbe) { nextProbe = now + 1800; Probe(); }
-            string next = Activity.Reason(suspended || sessionLocked, meeting, plan.idleMinutes, Activity.IdleMilliseconds(), locked);
+            uint uptime = unchecked((uint)Environment.TickCount);
+            uint? inactive = Activity.IdleMilliseconds();
+            string next = Activity.Reason(suspended || sessionLocked, meeting, plan.idleMinutes, inactive ?? 0, locked);
             if (reason != next || signalled != meeting)
             {
                 reason = next;
@@ -387,7 +411,7 @@ namespace Interlude
             if (locked)
             {
                 tray.Text = counter;
-                if (!paused && now - lastPulse > 8000) Dismiss();
+                CheckBreak(now, uptime, inactive);
                 return;
             }
             int seconds = (int)Math.Max(0, Math.Ceiling((plan.deadline - now) / 1000.0));

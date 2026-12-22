@@ -324,7 +324,7 @@ function dialog(title,content) {
 function help() {
   dialog('使用指南',`<div class="guidebook">
     <strong>到点会发生什么？</strong>
-    <p>${bridge?`默认${prefs.compact?'右下角小窗':'全屏遮罩'}，按 P 切换本轮显示。`:'网页版仅覆盖当前页。'}休息共 ${prefs.breakMinutes} 分钟，含准备、训练和自由休息。遮罩不提供密码保护。</p>
+    <p>${bridge?`默认${prefs.compact?'右下角小窗':'全屏遮罩'}，按 P 切换本轮显示。`:'网页版仅覆盖当前页。'}休息共 ${prefs.breakMinutes} 分钟，含准备、训练和自由休息。到点保留壁纸，移动鼠标或按任意键后再开始专注。遮罩不提供密码保护。</p>
     <strong>怎么换练或退出？</strong>
     <p>空格暂停，M 静音，N 换练，Esc 返回。${windowsHost?'右键托盘图标可退出。':bridge?'右键菜单栏图标可退出。':''}不适就停。</p>
     <strong>记录会保存在哪里？</strong>
@@ -1180,14 +1180,39 @@ function prepareScene(scene) {
     target.innerHTML=`<div class="row"><span>${lesson.name}</span><span id="caption"></span><span id="left"></span></div><div class="segments">${segments.map(length=>`<span style="flex:${length}"><i></i></span>`).join('')}</div><div class="digits" id="score"></div><h1 id="move"></h1><p class="sub" id="instruction"></p>${lesson.hold?stretchDemo(kind):track(kind==='lift')}${guide}`
   }
 }
+function waitForReturn() {
+  prepareScene('rest')
+  if (!session.photo) changeLandscape()
+  session.scene='waiting'
+  cancelAnimationFrame(frame)
+  silence()
+  if (prefs.sound) ringTrainingBell()
+  document.body.classList.remove('stopped')
+  document.body.classList.add('waiting')
+  document.title='间奏 · 休息结束'
+  byId('paused').hidden=true
+  byId('scene').innerHTML='<div role="status"><h1>休息结束</h1><p>移动鼠标或按任意键返回</p></div>'
+  session.returnInput=new AbortController()
+  for (const type of ['pointermove','pointerdown','wheel','keydown','click']) {
+    document.addEventListener(type,returnFromRest,{capture:true,passive:false,signal:session.returnInput.signal})
+  }
+  send('awaitInput')
+}
+function returnFromRest(event) {
+  if (session?.scene!=='waiting' || event?.isTrusted===false) return
+  event?.preventDefault()
+  event?.stopImmediatePropagation()
+  finish('done')
+}
 function render() {
+  if (session.scene==='waiting') return
   const seconds=elapsedSeconds()
   const kind=session.kind
   const duration=durationFor(kind)
   const elapsed=Math.max(0,seconds-3)
   const remainingBreak=session.limit-seconds
   if (elapsed>=duration) completeLesson()
-  if (remainingBreak<=0) return finish('done')
+  if (remainingBreak<=0) return waitForReturn()
   scheduleMusic(seconds)
   const left=Math.ceil(remainingBreak)
   if (session.last!==left) {
@@ -1222,14 +1247,9 @@ function render() {
     if (session.restSecond!==left) {
       session.restSecond=left
       const period=landscapePeriod()
-      if (session.landscapePeriod!==period && !session.fading) changeLandscape(period)
+      if (session.landscapePeriod!==period) changeLandscape(period)
       byId('restClock').textContent=clock(left)
       if (left<=3) byId('scene').querySelector('p').textContent='准备好了，继续出发'
-    }
-    if (remainingBreak<=.32 && !session.fading && !reducedMotion.matches) {
-      session.fading=true
-      if (bridge && !windowsHost) send('fade',{duration:remainingBreak})
-      else document.body.classList.add('returning')
     }
   } else {
     prepareScene('active')
@@ -1263,7 +1283,7 @@ function pauseView(interrupted=false) {
   }
 }
 function pause() {
-  if (!session || session.fading) return
+  if (!session || session.scene==='waiting') return
   if (session.paused===null) {
     session.paused=performance.now()
     silence()
@@ -1275,14 +1295,14 @@ function pause() {
   }
   session.last=-1
   render()
-  if (!session) return
+  if (session.scene==='waiting') return
   pauseView()
 }
 function finish(result) {
   const wasLocked=!!session
   const previous=session?.previous
   const completed=session?.completed
-  if (result==='done' && prefs.sound) ringTrainingBell()
+  session?.returnInput?.abort()
   cancelAnimationFrame(frame)
   silence()
   session=null
@@ -1305,6 +1325,10 @@ function declineNotice(expectedDeadline) {
   home();notify()
 }
 function act(action,control) {
+  if (session?.scene==='waiting') {
+    if (action==='skip') returnFromRest()
+    return
+  }
   if (action==='sound') {
     prefs.sound=!prefs.sound
     save()
@@ -1321,8 +1345,8 @@ function act(action,control) {
   if (action==='later' && !session) return declineNotice(deadline)
   if (action==='later' || action==='skip') return finish(action)
   if (session) {
-    if (action==='scenery' && session.scene==='rest' && !session.fading) changeLandscape()
-    if (action==='windowMode' && bridge && !session.fading) {
+    if (action==='scenery' && session.scene==='rest') changeLandscape()
+    if (action==='windowMode' && bridge) {
       session.compact=!session.compact
       showWindowMode()
       send('windowMode',{compact:session.compact})
@@ -1411,7 +1435,7 @@ function tick(nativeWake=false) {
   showTime()
 }
 function animate() {
-  if (!session) return
+  if (!session || session.scene==='waiting') return
   const now=performance.now()
   if (session.paused===null) {
     if (!session.completed && session.lastFrame!=null && now-session.lastFrame>2500) {
@@ -1420,6 +1444,7 @@ function animate() {
       session.last=-1
     }
     render()
+    if (session.scene==='waiting') return
     if (session?.paused!=null) pauseView(true)
   }
   if (session) {

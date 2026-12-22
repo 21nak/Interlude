@@ -116,9 +116,16 @@ namespace Interlude
                 screen.ShowPhoto(landscapes[1], core.Environment);
                 await UntilPhoto(view.CoreWebView2, landscapes[1]);
             }
-            await core.ExecuteScriptAsync("act('skip');true");
-            await Until(() => !locked, "unlock");
-            if (landscapes.Length != 0) throw new Exception("Stale wallpaper");
+            await core.ExecuteScriptAsync("session.start-=300000;render();true");
+            await Until(() => waitingSince.HasValue, "wait for input");
+            var previousPlan = plan;
+            uint later = unchecked(waitingSince.Value + 60000);
+            CheckBreak(lastPulse + 60000, later, 61000);
+            CheckBreak(lastPulse + 60000, later, null);
+            if (!locked || !counter.Contains("休息结束") || landscapes.Length == 0) throw new Exception("Wallpaper dismissed without new input");
+            CheckBreak(lastPulse + 60000, later, 100);
+            await Until(() => !locked && plan != previousPlan && plan.deadline > Program.Now, "focus after new input");
+            if (waitingSince.HasValue || landscapes.Length != 0) throw new Exception("Stale wallpaper");
             HidePanel();
             await core.ExecuteScriptAsync("scheduleFocus(8000);home();notify();true");
             await Until(() => plan.deadline - Program.Now < 9000, "hidden timer");

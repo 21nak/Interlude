@@ -23,10 +23,11 @@ namespace Interlude
         [DllImport("user32.dll")] private static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
         [DllImport("user32.dll")] private static extern int QueryDisplayConfig(uint flags, ref uint paths, [Out] byte[] pathData, ref uint modes, [Out] byte[] modeData, out uint topology);
 
-        public static uint IdleMilliseconds()
+        public static uint? IdleMilliseconds()
         {
             var input = new LastInput { size = (uint)Marshal.SizeOf(typeof(LastInput)) };
-            return GetLastInputInfo(ref input) ? unchecked((uint)Environment.TickCount - input.time) : 0;
+            if (!GetLastInputInfo(ref input)) return null;
+            return unchecked((uint)Environment.TickCount - input.time);
         }
 
         public static bool Mirroring()

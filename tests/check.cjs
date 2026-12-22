@@ -138,7 +138,9 @@ scenario('右下角小窗默认关闭，设置可取消并保存，临时切换�
   assert.deepEqual(await inspect(()=>events.find(event=>event.command==='lock')),{command:'lock',compact:true})
   await seek(26);assert.equal(await inspect(()=>session.completed && session.compact),true)
   await click('windowMode');assert.equal(await inspect(()=>session.completed && !session.compact && prefs.compact),true)
-  await seek(301);assert.equal(await inspect(()=>!session && !document.body.classList.contains('compact')),true)
+  await seek(301);assert.equal(await inspect(()=>session?.scene),'waiting')
+  await page.keyboard.press('Escape')
+  assert.equal(await inspect(()=>!session && !document.body.classList.contains('compact')),true)
 })
 scenario('Windows 小窗五种动作、自由休息和暂停控件不重叠，会议时自动收起',async({page,inspect,click,seek})=>{
   await page.addInitScript(()=>{
@@ -199,6 +201,7 @@ scenario('跨日保留近七天的完整训练',async({inspect,click,page})=>{
 })
 scenario('取消清除、确认删除与关闭记录',async({inspect,click,page})=>{
   await inspect(()=>{start('eye');session.start-=300001;render()})
+  await page.keyboard.press('Enter')
   await click('history');await page.uncheck('#logging');await click('clear');await click('close')
   assert.equal(await inspect(()=>today().length),1)
   await click('history');await click('clear');await click('erase');await page.reload()
@@ -710,7 +713,7 @@ scenario('休息总时长单独保存，取消及非法输入不影响当前专�
   assert.deepEqual(await inspect(()=>[prefs.breakMinutes,prefs.minutes,deadline]),[7,25,before])
   await click('eye');assert.equal(await inspect(()=>session.limit),420)
 })
-scenario('五分钟含准备和远眺，练完保持遮罩，最后一秒后才开始专注',async({inspect,click,seek,page})=>{
+scenario('五分钟含准备和远眺，时间到后保留壁纸，移动鼠标才开始专注',async({inspect,click,seek,page})=>{
   await click('eye');await seek(22.2)
   assert.equal(await inspect(()=>session.scene),'active')
   await seek(23.1)
@@ -719,8 +722,71 @@ scenario('五分钟含准备和远眺，练完保持遮罩，最后一秒后才�
   assert.equal(await inspect(()=>{session.start-=5000;session.paused-=5000;render();return byId('restClock').textContent}),'04:37')
   await click('resume');await seek(299.1)
   assert.deepEqual(await inspect(()=>[session.kind,byId('restClock').textContent,today().length]),['eye','00:01',1])
+  await page.waitForSelector('img.landscape')
+  await page.mouse.move(20,30)
+  await inspect(()=>{window.wallpaper=session.photo})
   await seek(300.01)
+  assert.deepEqual(await inspect(()=>[session?.scene,wallpaper.isConnected,!!byId('restClock'),localStorage.getItem(timerKey)]),['waiting',true,false,null])
+  assert.match(await page.locator('#scene').innerText(),/休息结束.*移动鼠标.*按任意键/s)
+  assert.equal(await page.locator('footer').isVisible(),false)
+  await page.mouse.move(21,30)
   assert.deepEqual(await inspect(()=>[session,remaining(),today().length,next()]),[null,1500,1,'foot'])
+})
+scenario('等待期间不重复响铃、不启动专注，首次按键只负责退出，迟到的输入不影响下一轮',async({page,inspect,seek})=>{
+  await page.addInitScript(()=>{
+    window.events=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:message=>events.push(message)}}}
+  })
+  await page.reload()
+  await inspect(()=>{
+    window.now=Date.now();Date.now=()=>window.now
+    window.bells=0;ringTrainingBell=()=>window.bells++
+    prefs.sound=true;deadline=Date.now()-1;tick(true)
+  })
+  await seek(299.8)
+  assert.equal(await inspect(()=>events.some(message=>message.command==='fade')),false)
+  await seek(300)
+  await inspect(()=>{
+    window.now+=3600000
+    render();tick(true);pause();render();tick(true)
+  })
+  assert.deepEqual(await inspect(()=>[session.scene,bells,today().length,events.filter(message=>['awaitInput','schedule','unlock','reminder'].includes(message.command)).map(message=>message.command)]),['waiting',1,1,['schedule','awaitInput']])
+  await page.keyboard.press('m')
+  assert.deepEqual(await inspect(()=>{
+    const before=deadline
+    window.now+=2000;returnFromRest()
+    return [session,prefs.sound,bells,remaining(),before===deadline,events.filter(message=>message.command==='unlock').length]
+  }),[null,true,1,1498,true,1])
+})
+scenario('小窗到点等滚轮或点击，原先手动暂停的专注不会自行恢复',async({page,inspect,seek})=>{
+  await page.addInitScript(()=>{
+    window.chrome ??= {};window.chrome.webview={postMessage:()=>{}}
+  })
+  await page.reload();await page.setViewportSize({width:320,height:352})
+  await inspect(()=>{prefs.compact=true;prefs.sound=false;held=420000;start('eye')})
+  await seek(301)
+  assert.deepEqual(await inspect(()=>[session.scene,session.compact,!!bellBus]),['waiting',true,false])
+  assert.equal(await page.locator('#windowMode').isVisible(),false)
+  await page.mouse.wheel(0,20)
+  await page.waitForFunction(()=>!session)
+  assert.equal(await inspect(()=>held),420000)
+  await inspect(()=>start('foot'));await seek(301)
+  assert.equal(await inspect(()=>session?.scene),'waiting')
+  await page.mouse.down();await page.mouse.up()
+  assert.deepEqual(await inspect(()=>[session,held,modal.open,today().length]),[null,420000,false,2])
+})
+scenario('休息结束等待返回时，会议、睡眠和镜像投屏仍优先，下一轮不会被旧输入关闭',async({page,inspect,seek})=>{
+  await inspect(()=>{prefs.sound=false})
+  for (const reason of ['meeting','sleep','projecting']) {
+    await inspect(()=>start('eye'));await seek(301)
+    assert.equal(await inspect(()=>session?.scene),'waiting')
+    await page.evaluate(value=>value==='projecting'?projecting(true):setActivity(value),reason)
+    assert.equal(await inspect(()=>session),null)
+    await page.evaluate(value=>value==='projecting'?projecting(false):setActivity(''),reason)
+  }
+  await inspect(()=>{start('foot');returnFromRest()})
+  await page.mouse.move(90,80)
+  assert.equal(await inspect(()=>session?.kind),'foot')
 })
 scenario('换练保留剩余休息，提前结束只记录一次',async({inspect,click,seek})=>{
   await click('eye');await seek(12.1);await click('swap')
@@ -737,7 +803,8 @@ scenario('一分钟慢速勾脚完成五十拍后仍有休息时间',async({page
   assert.match(await page.locator('#score').innerText(),/50\s*\/ 50/)
   await page.keyboard.press('n');await seek(58.1)
   assert.deepEqual(await inspect(()=>[session.kind,session.scene,byId('restClock').textContent]),['foot','rest','00:02'])
-  await seek(60.1);assert.equal(await inspect(()=>session),null)
+  await seek(60.1);assert.equal(await inspect(()=>session?.scene),'waiting')
+  await page.keyboard.press('Space');assert.equal(await inspect(()=>session),null)
 })
 scenario('肩和手的次数独立设置，取消不生效，时长与开关同步保存',async({page,inspect,click})=>{
   await click('settings');await click('tabLessons')
@@ -766,6 +833,8 @@ scenario('一分钟内六次手指开合，节拍、动画、计数与自由休�
   await seek(57.1)
   assert.deepEqual(await inspect(()=>[session.scene,byId('restClock').textContent,today()[0].duration]),['rest','00:03',54])
   await seek(60.1)
+  assert.equal(await inspect(()=>session?.scene),'waiting')
+  await page.keyboard.press('a')
   assert.deepEqual(await inspect(()=>[session,today().length,remaining()]),[null,1,1500])
 })
 scenario('预览使用当前提醒音量，保存不重置计时，静音独立于训练',async({page,inspect,click})=>{

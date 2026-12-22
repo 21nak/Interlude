@@ -81,7 +81,6 @@ dialog .save{background:linear-gradient(#298eff,#1675eb);box-shadow:inset 0 1px 
 .locked footer p{margin-top:1.65vh;opacity:.9}.locked footer .actions>span{display:flex}.locked main{--faint:#e3edffad}
 .locked footer :focus-visible,.locked #paused button:focus-visible{outline-color:var(--accent);outline-offset:3px}
 @media(max-width:440px){.locked footer .actions{gap:5px}.locked footer button{min-width:30px;height:32px}.locked footer button:not(.round){padding:0 9px}}
-.locked.returning main{transition:opacity .32s ease-out;opacity:0}
 #breakLeft{margin-left:.45em;border-left:1px solid var(--stroke);padding-left:.9em}
 .rest.locked main{background:#1b2949;--faint:#edf5ffcc;--accent:#ddf5ff}
 .rest.locked main:before{background:radial-gradient(ellipse 46% 50% at 50% 46%,#07182780,transparent),linear-gradient(#05152973,#07162738 34%,#07162738 60%,#051324a8);z-index:-1}
@@ -93,6 +92,9 @@ dialog .save{background:linear-gradient(#298eff,#1675eb);box-shadow:inset 0 1px 
 .locked .resting h1{font-size:clamp(24px,4vh,62px);font-weight:530;letter-spacing:.12em}
 #restClock{font:460 min(14vh,27vw)/1.15 ui-rounded,"SF Pro Rounded",-apple-system,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.04em;margin:1.4vh 0 1.6vh}
 .locked .resting p{font-size:clamp(14px,2.1vh,29px);font-weight:450;letter-spacing:.08em;opacity:.92;margin:0}
+.waiting header,.waiting footer,.waiting #windowMode{display:none}
+.locked.waiting .resting{top:50%}.waiting .resting [role=status]{animation:appear .45s both}
+.locked.waiting .resting p{margin-top:1.5vh}
 @media(prefers-reduced-motion:reduce){*::before,*::after{transition:none!important;animation:none!important}.locked .training{will-change:auto}.foot .pedals span{box-shadow:none}}
 @media(max-width:520px){
   .locked .training .row{font-size:clamp(10px,3vw,14px)}.locked .training .sub{font-size:clamp(11px,3.5vw,15px)}
