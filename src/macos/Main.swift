@@ -53,12 +53,14 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var resumeAt: Double = 0
     private var reminderAt: Double = 0
     private var reminderExpiry = Date.distantPast
-    private let reminder = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 88), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    private var reminderHovered = false
+    private let reminder = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 78), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    private let reminderHost = ReminderHostView(frame: NSRect(x: 0, y: 0, width: 320, height: 78))
+    private let reminderPill = ReminderGlassSurface(frame: NSRect(x: 10, y: 10, width: 248, height: 58))
     private let reminderTitle = NSTextField(wrappingLabelWithString: "")
     private let reminderDetail = NSTextField(labelWithString: "")
-    private let reminderPulse = ReminderPulse(frame: NSRect(x: 0, y: 0, width: 344, height: 33))
-    private let reminderBell = NSImageView()
-    private let reminderDismiss = NSButton()
+    private let reminderPulse = ReminderPulse(frame: NSRect(x: 16, y: 15, width: 28, height: 28))
+    private let reminderDismiss = ReminderCheckOrb(frame: NSRect(x: 266, y: 17, width: 44, height: 44))
     private lazy var chime: AVAudioPlayer? = {
         guard let url = Bundle.main.url(forResource: "Chime", withExtension: "wav") else { return nil }
         return try? AVAudioPlayer(contentsOf: url)
@@ -78,6 +80,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var curtains: [NSWindow] = []
     private var secondary: [RestBackdrop] = []
     private var landscapes: [String] = []
+    private var landscapeCaptions: [SceneryCaption] = []
     private var trainingDisplay: CGDirectDisplayID?
     private var priorApp: NSRunningApplication?
     private var restoreWindow = false
@@ -92,7 +95,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var waitingSince: TimeInterval?
     private var inputAfterWake: TimeInterval = 0
     private var secondaryStatus: String {
-        waitingSince == nil ? "间奏 · 休息中     " + lastText : "休息结束 · 移动鼠标或按任意键返回"
+        waitingSince == nil ? (secondary.first?.hasPhoto == true ? lastText : "间奏 · 休息中     " + lastText) : "休息结束 · 移动鼠标或按任意键返回"
     }
     private var previewStep = 0
     private let toast = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 78), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
@@ -183,7 +186,8 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         RunLoop.main.add(timer, forMode: .common)
         player.loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent())
         if verifying {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { fatalError("Verification timed out") }
+            let limit: Double = ProcessInfo.processInfo.environment["INTERLUDE_VERIFY_DIR"] != nil ? 35 : 15
+            DispatchQueue.main.asyncAfter(deadline: .now() + limit) { fatalError("Verification timed out") }
         }
     }
 
@@ -475,44 +479,72 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private func configureReminder() {
         reminder.isOpaque = false
         reminder.backgroundColor = .clear
+        reminder.hasShadow = false
         reminder.level = .floating
         reminder.hidesOnDeactivate = false
         reminder.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        let view = reminder.contentView!
-        view.wantsLayer = true
-        view.layer?.cornerRadius = 18
-        view.layer?.backgroundColor = NSColor(srgbRed: 0.11, green: 0.14, blue: 0.21, alpha: 0.98).cgColor
-        view.layer?.borderWidth = 1
-        view.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
-        view.addSubview(reminderPulse)
-        let bell = reminderBell
-        bell.image = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: "提醒")
-        bell.symbolConfiguration = .init(pointSize: 16, weight: .medium)
-        bell.contentTintColor = NSColor(srgbRed: 0.55, green: 0.8, blue: 1, alpha: 1)
-        bell.wantsLayer = true
-        bell.layer?.cornerRadius = 11
-        bell.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.19).cgColor
-        view.addSubview(bell)
-        reminderTitle.font = .systemFont(ofSize: 15, weight: .semibold)
-        reminderTitle.textColor = .white
+        reminderHost.wantsLayer = true
+        reminderHost.onHoverChanged = { [weak self] inside in
+            guard let self else { return }
+            self.reminderHovered = inside
+            if !inside && self.reminder.isVisible {
+                self.reminderExpiry = max(self.reminderExpiry, Date().addingTimeInterval(2.0))
+            }
+        }
+        reminderHost.onAppearanceChanged = { [weak self] in self?.updateReminderInk() }
+        reminder.contentView = reminderHost
+
+        reminderHost.addSubview(reminderPill)
+        reminderPill.addSubview(reminderPulse)
+
+        reminderTitle.font = .systemFont(ofSize: 15, weight: .medium)
         reminderTitle.maximumNumberOfLines = 2
         reminderTitle.lineBreakMode = .byCharWrapping
-        view.addSubview(reminderTitle)
-        reminderDetail.font = .systemFont(ofSize: 12)
-        reminderDetail.textColor = .white.withAlphaComponent(0.7)
-        view.addSubview(reminderDetail)
-        reminderDismiss.title = "知道了"
+        reminderPill.addSubview(reminderTitle)
+
+        reminderDetail.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        reminderPill.addSubview(reminderDetail)
+
         reminderDismiss.target = self
         reminderDismiss.action = #selector(dismissReminder)
-        reminderDismiss.bezelStyle = .rounded
-        reminderDismiss.appearance = NSAppearance(named: .darkAqua)
-        view.addSubview(reminderDismiss)
+        reminderHost.addSubview(reminderDismiss)
+        reminder.hasShadow = true
+        updateReminderInk()
+    }
+
+    private func updateReminderInk() {
+        let dark = reminderHost.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if dark {
+            reminderTitle.textColor = NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.96)
+            reminderDetail.textColor = NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.58)
+        } else {
+            reminderTitle.textColor = NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.94)
+            reminderDetail.textColor = NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.56)
+        }
+        reminderPill.updateAppearanceColors()
+        reminderDismiss.updateInk()
+        reminderPulse.needsDisplay = true
     }
 
     @objc private func dismissReminder() {
+        reminderHovered = false
         reminderPulse.stop()
         chime?.stop()
-        reminder.orderOut(nil)
+        if !verifying && reminder.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.24
+                reminder.animator().alphaValue = 0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.reminder.alphaValue < 0.05 else { return }
+                    self.reminder.orderOut(nil)
+                    self.reminder.alphaValue = 1
+                }
+            })
+        } else {
+            reminder.orderOut(nil)
+            reminder.alphaValue = 1
+        }
     }
 
     private func showReminder(_ data: [String: Any]) {
@@ -520,22 +552,60 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
               !locked, !mirroring, !sleeping, !toast.isVisible, let frame = screen?.visibleFrame else { return }
         let preview = data["preview"] as? Bool == true
         guard preview || (pauseReason == .none && !outside && reminderAt > 0) else { return }
-        reminderTitle.stringValue = String(text.prefix(24))
-        reminderTitle.preferredMaxLayoutWidth = 188
-        let height = min(42, ceil(reminderTitle.fittingSize.height))
-        let bottom = 33.0
-        let panelHeight = max(88, bottom + 22 + height + 11)
-        reminder.setContentSize(NSSize(width: 344, height: panelHeight))
-        let center = bottom + round((height + 22) / 2)
-        reminderBell.frame = NSRect(x: 16, y: center - 18, width: 36, height: 36)
-        reminderDismiss.frame = NSRect(x: 252, y: center - 18, width: 82, height: 36)
-        reminderTitle.frame = NSRect(x: 63, y: bottom + 22, width: 188, height: height)
-        reminderDetail.frame = NSRect(x: 63, y: bottom, width: 190, height: 17)
-        reminderDetail.stringValue = "间奏\(preview ? "预览" : "") · 每 \(minutes) 分钟"
+        let displayText = String(text.prefix(24))
+        let kind = ReminderGlyphKind.resolve(kind: data["icon"] as? String, text: displayText)
+
+        reminderHovered = false
+        reminderTitle.stringValue = displayText
+        reminderDetail.stringValue = "\(preview ? "预览 · " : "")每 \(minutes) 分钟"
+        reminderTitle.preferredMaxLayoutWidth = 200
+        let titleSize = reminderTitle.fittingSize
+        let titleHeight = min(42, ceil(titleSize.height))
+        let detailHeight: CGFloat = 16
+        let detailWidth = ceil(reminderDetail.fittingSize.width)
+        let textWidth = max(min(200, ceil(titleSize.width)), detailWidth)
+        let pillWidth = max(214, min(286, 56 + textWidth + 22))
+        let contentHeight = titleHeight + 2 + detailHeight
+        let pillHeight = max(58, contentHeight + 22)
+        let pad: CGFloat = 10
+        let orbSize: CGFloat = 44
+        let gap: CGFloat = 8
+        let totalWidth = pad * 2 + pillWidth + gap + orbSize
+        let totalHeight = pad * 2 + pillHeight
+
+        reminder.setContentSize(NSSize(width: totalWidth, height: totalHeight))
+        reminderHost.frame = NSRect(x: 0, y: 0, width: totalWidth, height: totalHeight)
+        reminderPill.frame = NSRect(x: pad, y: pad, width: pillWidth, height: pillHeight)
+        reminderPill.cornerRadiusValue = min(29, pillHeight / 2)
+        reminderPulse.frame = NSRect(x: 16, y: round((pillHeight - 28) / 2), width: 28, height: 28)
+        let textBottom = round((pillHeight - contentHeight) / 2)
+        let textX: CGFloat = 56
+        let availTextW = pillWidth - textX - 18
+        reminderDetail.frame = NSRect(x: textX, y: textBottom, width: availTextW, height: detailHeight)
+        reminderTitle.frame = NSRect(x: textX, y: textBottom + detailHeight + 2, width: availTextW, height: titleHeight)
+        reminderDismiss.frame = NSRect(x: pad + pillWidth + gap, y: pad + round((pillHeight - orbSize) / 2), width: orbSize, height: orbSize)
+        updateReminderInk()
         positionBanner(reminder, in: frame)
         reminderExpiry = Date().addingTimeInterval(preview ? 4 : 12)
-        if !verifying { reminder.orderFrontRegardless() }
-        reminderPulse.start(reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !verifying {
+            if reduced {
+                reminder.alphaValue = 1
+                reminder.orderFrontRegardless()
+            } else {
+                let targetFrame = reminder.frame
+                reminder.setFrameOrigin(NSPoint(x: targetFrame.origin.x, y: targetFrame.origin.y + 8))
+                reminder.alphaValue = 0
+                reminder.orderFrontRegardless()
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.34
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    reminder.animator().alphaValue = 1
+                    reminder.animator().setFrameOrigin(targetFrame.origin)
+                }
+            }
+        }
+        reminderPulse.start(kind: kind, reducedMotion: reduced)
         let volume = min(100, max(0, data["volume"] as? Int ?? 0))
         chime?.stop()
         if volume > 0, let chime {
@@ -553,7 +623,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
 
     @objc private func update() {
         if sleeping { return }
-        if reminder.isVisible && Date() >= reminderExpiry { dismissReminder() }
+        if reminder.isVisible && !reminderHovered && Date() >= reminderExpiry { dismissReminder() }
         if !verifying && started {
             guard let meeting = detectMeetings ? meetingMonitor.meetingActive() : false else { return }
             let inactive = idleMinutes > 0 && !locked ? PauseReason.inactiveSeconds : 0
@@ -680,7 +750,10 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             } else {
                 let backdrop = RestBackdrop(frame: NSRect(origin: .zero, size: frame.size))
                 backdrop.countdown.stringValue = entering ? "间奏 · 休息中" : secondaryStatus
-                if landscapes.indices.contains(index) { backdrop.display(landscapes[index]) }
+                if landscapes.indices.contains(index) {
+                    let cap = landscapeCaptions.indices.contains(index) ? landscapeCaptions[index] : nil
+                    backdrop.display(landscapes[index], caption: cap)
+                }
                 window.contentView = backdrop
                 secondary.append(backdrop)
             }
@@ -725,6 +798,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         curtains.removeAll()
         secondary.removeAll()
         landscapes.removeAll()
+        landscapeCaptions.removeAll()
     }
 
     @objc private func screensChanged() {
@@ -811,12 +885,29 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         case "awaitInput" where locked && waitingSince == nil:
             waitingSince = ProcessInfo.processInfo.systemUptime
             display("休息结束")
-            secondary.forEach { $0.countdown.stringValue = secondaryStatus }
+            secondary.forEach { $0.setWaiting(true); $0.countdown.stringValue = secondaryStatus }
         case "unlock": uncover()
         case "scenery" where locked:
             guard let photos = data["photos"] as? [String] else { return }
             landscapes = photos
-            for (backdrop, path) in zip(secondary, photos.dropFirst()) { backdrop.display(path) }
+            if let rawCaptions = data["captions"] as? [[String: Any]] {
+                landscapeCaptions = rawCaptions.map { item in
+                    SceneryCaption(
+                        title: item["title"] as? String ?? "",
+                        region: item["region"] as? String ?? "",
+                        intro: item["intro"] as? String ?? "",
+                        topBright: (item["topTone"] as? String) == "bright",
+                        trScrim: CGFloat(item["trScrim"] as? Double ?? 0.42),
+                        blScrim: CGFloat(item["blScrim"] as? Double ?? 0.54)
+                    )
+                }
+            } else {
+                landscapeCaptions = []
+            }
+            for (index, (backdrop, path)) in zip(secondary, photos.dropFirst()).enumerated() {
+                let cap = landscapeCaptions.indices.contains(index + 1) ? landscapeCaptions[index + 1] : nil
+                backdrop.display(path, caption: cap)
+            }
         case "tick" where locked && waitingSince == nil:
             lastPulse = Date()
             paused = data["paused"] as? Bool ?? false
@@ -907,9 +998,11 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         case (10,"reminder"):
             precondition(!locked && !reminder.isVisible && reminderExpiry > Date())
             precondition(reminderTitle.stringValue == "喝口水吧" && reminderDetail.stringValue.contains("40 分钟"))
+            precondition(reminderPulse.kind == .water)
             precondition(deadline > Date().timeIntervalSince1970 * 1000 + 1490000)
             precondition(chime?.isPlaying == true && chime!.duration > 1.3 && chime!.duration < 1.4)
-            precondition(reminderDetail.frame.minY >= reminderPulse.frame.maxY)
+            precondition(reminderTitle.frame.minY > reminderDetail.frame.maxY)
+            precondition(reminderPill.frame.maxX < reminderDismiss.frame.minX)
             func capture(_ path: String, at seconds: Double) {
                 reminderPulse.setElapsed(seconds)
                 let view = reminder.contentView!
@@ -918,24 +1011,61 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 view.cacheDisplay(in: view.bounds, to: bitmap)
                 try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
             }
-            if let path = ProcessInfo.processInfo.environment["INTERLUDE_REMINDER_PNG"] { capture(path, at: 2.23) }
+            if let path = ProcessInfo.processInfo.environment["INTERLUDE_REMINDER_PNG"] { capture(path, at: 1.05) }
             if let folder = ProcessInfo.processInfo.environment["INTERLUDE_REMINDER_FRAMES"] {
-                for frame in 0..<Int(ReminderPulse.period * 60) {
-                    autoreleasepool { capture("\(folder)/\(frame).png", at: Double(frame) / 60) }
+                for frame in 0..<Int(ReminderPulse.period * 30) {
+                    autoreleasepool { capture("\(folder)/\(frame).png", at: Double(frame) / 30) }
                 }
+            }
+            if let dir = ProcessInfo.processInfo.environment["INTERLUDE_VERIFY_DIR"] {
+                reminderHost.appearance = NSAppearance(named: .darkAqua)
+                updateReminderInk()
+                for (tag, sec) in [("water-01-hollow", 0.15), ("water-02-rise", 0.85), ("water-03-slosh", 1.35), ("water-04-calm", 2.45)] {
+                    capture("\(dir)/native-\(tag).png", at: sec)
+                }
+                showReminder(["text": "站一下", "minutes": 45, "preview": true, "volume": 0])
+                precondition(reminderPulse.kind == .stand)
+                for (tag, sec) in [("stand-01-crouch", 0.15), ("stand-02-upright", 0.88), ("stand-03-stretch", 1.58), ("stand-04-settle", 2.50)] {
+                    capture("\(dir)/native-\(tag).png", at: sec)
+                }
+                showReminder(["text": "放松眼睛", "minutes": 20, "preview": true, "volume": 0])
+                precondition(reminderPulse.kind == .eye)
+                capture("\(dir)/native-eye-blink.png", at: 0.68)
+                reminderHost.appearance = NSAppearance(named: .aqua)
+                updateReminderInk()
+                showReminder(["text": "喝口水吧", "minutes": 40, "preview": true, "volume": 0])
+                capture("\(dir)/native-water-light.png", at: 0.95)
+                reminderHost.appearance = nil
+                updateReminderInk()
             }
             let singleLine = reminderTitle.frame.height
             showReminder(["text": String(repeating: "喝水", count: 12), "minutes": 720, "preview": true, "volume": 0])
             precondition(chime?.isPlaying == false && reminderExpiry.timeIntervalSinceNow <= 4)
             precondition(reminderTitle.frame.height > singleLine && reminderTitle.frame.minY > reminderDetail.frame.maxY)
-            precondition(reminderTitle.frame.maxY <= reminder.frame.height && reminderTitle.frame.maxX <= 252)
-            precondition(reminderDetail.frame.minY >= reminderPulse.frame.maxY)
+            precondition(reminderTitle.frame.maxY <= reminderPill.frame.height && reminderTitle.frame.maxX <= reminderPill.frame.width)
+            precondition(reminderPill.frame.maxX < reminderDismiss.frame.minX)
             if let path = ProcessInfo.processInfo.environment["INTERLUDE_LONG_REMINDER_PNG"] { capture(path, at: 1.1) }
             dismissReminder()
-            print("PASS: reminder chime playback at test volume zero, silent preview and pulse layout")
+            print("PASS: reminder chime playback at test volume zero, silent preview and V8 glass glyph layout")
             print("PASS: native timer delivered 40-minute reminder offscreen without resetting focus, 24-character layout")
-            previewStep = 1
-            player.evaluateJavaScript("prefs.sound=false;deadline=Date.now()-1;notify()")
+            if let dir = ProcessInfo.processInfo.environment["INTERLUDE_VERIFY_DIR"] {
+                Task { @MainActor in
+                    _ = try? await player.evaluateJavaScript("reminders();document.querySelector('[data-qtext=\"站一下\"]')?.click();document.querySelector('[data-qtext=\"放松眼睛\"]')?.click();document.getAnimations({subtree:true}).forEach(a=>a.finish());true")
+                    try? await Task.sleep(nanoseconds: 220_000_000)
+                    if let img = try? await player.takeSnapshot(configuration: nil),
+                       let tiff = img.tiffRepresentation,
+                       let rep = NSBitmapImageRep(data: tiff),
+                       let png = rep.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: "\(dir)/app-settings-reminders.png"))
+                    }
+                    _ = try? await player.evaluateJavaScript("modal.close();true")
+                    previewStep = 1
+                    _ = try? await player.evaluateJavaScript("prefs.sound=false;deadline=Date.now()-1;notify()")
+                }
+            } else {
+                previewStep = 1
+                player.evaluateJavaScript("prefs.sound=false;deadline=Date.now()-1;notify()")
+            }
         case (1,"lock"):
             precondition(locked && !curtains.isEmpty && curtains.count == NSScreen.screens.count)
             precondition(landscapes.isEmpty && secondary.allSatisfy { !$0.hasPhoto })
@@ -1010,6 +1140,62 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             previewStep = 20
             Task {
                 await verifyLandscapes()
+                let plaqueOk = try? await player.evaluateJavaScript("!!byId('sceneryTitle')?.textContent && !byId('sceneryPlaque')?.hidden") as? Bool
+                precondition(plaqueOk == true, "Missing wallpaper plaque during free rest")
+                if let dir = ProcessInfo.processInfo.environment["INTERLUDE_VERIFY_DIR"] {
+                    @MainActor func saveWeb(_ name: String) async {
+                        _ = try? await player.evaluateJavaScript("document.getAnimations({subtree:true}).forEach(a=>a.finish());true")
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        let cfg = WKSnapshotConfiguration()
+                        cfg.afterScreenUpdates = true
+                        if let img = try? await player.takeSnapshot(configuration: cfg),
+                           let tiff = img.tiffRepresentation,
+                           let rep = NSBitmapImageRep(data: tiff),
+                           let png = rep.representation(using: .png, properties: [:]) {
+                            try? png.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
+                        }
+                    }
+                    await saveWeb("app-rest-default")
+                    for (tag, photo) in [("app-rest-verified-braies", "scenery/afternoon-01.webp"),
+                                         ("app-rest-bright-kythira", "scenery/afternoon-08.webp"),
+                                         ("app-rest-unverified-scene", "scenery/morning-01.webp")] {
+                        _ = try? await player.evaluateJavaScript("""
+                        new Promise(res => {
+                          const orig = nextLandscape;
+                          nextLandscape = () => '\(photo)';
+                          changeLandscape();
+                          nextLandscape = orig;
+                          const check = () => {
+                            const imgs = [...app.querySelectorAll('img.landscape')];
+                            const cur = imgs.find(i => i.getAttribute('src') === '\(photo)');
+                            if (byId('sceneryPlaque')?.dataset.photo === '\(photo)' && cur?.complete && cur.naturalWidth > 0) {
+                              cur.style.animation = 'none';
+                              cur.style.opacity = '1';
+                              document.getAnimations({subtree:true}).forEach(a => a.finish());
+                              imgs.forEach(i => { if (i !== cur) i.remove(); });
+                              requestAnimationFrame(() => requestAnimationFrame(() => res(true)));
+                            } else setTimeout(check, 40);
+                          };
+                          setTimeout(check, 60);
+                        })
+                        """)
+                        await saveWeb(tag)
+                    }
+                    // Also render an offscreen secondary RestBackdrop bitmap with verified caption
+                    let sampleBackdrop = RestBackdrop(frame: NSRect(x: 0, y: 0, width: 1280, height: 720))
+                    sampleBackdrop.countdown.stringValue = "04:12"
+                    sampleBackdrop.display("scenery/afternoon-01.webp", caption: SceneryCaption(
+                        title: "布莱埃斯湖", region: "意大利南蒂罗尔",
+                        intro: "多洛米蒂山谷深处的冰川高山湖，碧蓝湖水映着石灰岩峭壁与木船。",
+                        topBright: false, trScrim: 0.34, blScrim: 0.50
+                    ))
+                    await sampleBackdrop.loading?.value
+                    sampleBackdrop.layoutSubtreeIfNeeded()
+                    if let bmp = sampleBackdrop.bitmapImageRepForCachingDisplay(in: sampleBackdrop.bounds) {
+                        sampleBackdrop.cacheDisplay(in: sampleBackdrop.bounds, to: bmp)
+                        try? bmp.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/native-secondary-backdrop.png"))
+                    }
+                }
                 let displays = NSScreen.screens
                 if displays.count > 1, let primary = displays.first(where: { $0.displayID == trainingDisplay }) {
                     layoutCurtains(on: [primary])
@@ -1035,8 +1221,25 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             precondition(locked && compact && paused && player.window === window)
             layoutCurtains(on: [monitor])
             precondition(curtains.first === window && secondary.isEmpty)
-            previewStep = 21
-            player.evaluateJavaScript("act('windowMode')")
+            if let dir = ProcessInfo.processInfo.environment["INTERLUDE_VERIFY_DIR"] {
+                Task { @MainActor in
+                    _ = try? await player.evaluateJavaScript("act('resume');document.getAnimations({subtree:true}).forEach(a=>a.finish());true")
+                    try? await Task.sleep(nanoseconds: 180_000_000)
+                    if let img = try? await player.takeSnapshot(configuration: nil),
+                       let tiff = img.tiffRepresentation,
+                       let rep = NSBitmapImageRep(data: tiff),
+                       let png = rep.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: "\(dir)/app-rest-compact-320x352.png"))
+                    }
+                    _ = try? await player.evaluateJavaScript("act('pause');true")
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    previewStep = 21
+                    _ = try? await player.evaluateJavaScript("act('windowMode')")
+                }
+            } else {
+                previewStep = 21
+                player.evaluateJavaScript("act('windowMode')")
+            }
         case (21,"windowMode"):
             precondition(!compact && locked && paused && curtains.count == NSScreen.screens.count)
             precondition(secondary.count == curtains.count - 1 && player.window === curtains.first)

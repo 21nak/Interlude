@@ -63,6 +63,7 @@ namespace Interlude
             public bool compact { get; set; }
             public string[] photos { get; set; }
             public string text { get; set; }
+            public string icon { get; set; }
             public int minutes { get; set; }
             public int volume { get; set; }
             public bool preview { get; set; }
@@ -256,7 +257,7 @@ namespace Interlude
                 case "quit": Quit(); break;
                 case "reminder":
                     if (locked || reason != "" || mirrored) break;
-                    banner.Present(data.text, "间奏 · 每 " + data.minutes + " 分钟", "知道了", data.preview ? 4000 : 12000, null);
+                    banner.Present(data.text, (data.preview ? "预览 · " : "") + "每 " + data.minutes + " 分钟", "知道了", data.preview ? 4000 : 12000, null, data.icon);
                     if (data.volume > 0 && !Program.Verify) Script("playReminderTone(" + Math.Min(data.volume, 100) + ")");
                     break;
                 case "setLoginItem": if (!locked) ToggleStartup(data.enabled); break;

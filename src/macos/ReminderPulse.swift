@@ -1,43 +1,274 @@
 import AppKit
 
-final class ReminderPulse: NSView {
-    static let period = 4.0
-    private var link: CADisplayLink?
-    private var startTime = 0.0
-    private var phase = 0.0
-    private let trace = CGMutablePath()
-    private var samples: [CGPoint] = []
-    private let blue = NSColor(srgbRed: 0.21, green: 0.66, blue: 1, alpha: 1)
-    private let mint = NSColor(srgbRed: 0.30, green: 1, blue: 0.88, alpha: 1)
-    private let violet = NSColor(srgbRed: 0.61, green: 0.49, blue: 1, alpha: 1)
+enum ReminderGlyphKind: String {
+    case water
+    case stand
+    case eye
+    case bell
+
+    static func resolve(kind: String?, text: String) -> ReminderGlyphKind {
+        if let kind, let explicit = ReminderGlyphKind(rawValue: kind) { return explicit }
+        let lower = text.lowercased()
+        if lower.contains("水") || lower.contains("饮") || lower.contains("茶") || lower.contains("咖啡")
+            || lower.contains("water") || lower.contains("drink") || lower.contains("cup") {
+            return .water
+        }
+        if lower.contains("站") || lower.contains("起") || lower.contains("走") || lower.contains("伸")
+            || lower.contains("腰") || lower.contains("背") || lower.contains("活动")
+            || lower.contains("stand") || lower.contains("stretch") || lower.contains("walk") {
+            return .stand
+        }
+        if lower.contains("眼") || lower.contains("眺") || lower.contains("眨") || lower.contains("目")
+            || lower.contains("视") || lower.contains("eye") || lower.contains("blink") {
+            return .eye
+        }
+        return .bell
+    }
+}
+
+@MainActor
+final class ReminderGlassSurface: NSVisualEffectView {
+    private let tintLayer = CALayer()
+    private let sheenLayer = CAGradientLayer()
+    private let rimLayer = CAShapeLayer()
+    private let outerLayer = CAShapeLayer()
+    var cornerRadiusValue: CGFloat = 29
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        setAccessibilityElement(false)
-        var distance = 0.0
-        var last = CGPoint(x: 12, y: 14)
-        trace.move(to: last)
-        for position in stride(from: 12.0, through: frame.width - 12, by: 0.25) {
-            let offset = (position - 12).truncatingRemainder(dividingBy: 106) - 49
-            func peak(_ center: Double, _ width: Double) -> Double {
-                let delta = (offset - center) / width
-                return exp(-delta * delta)
-            }
-            let height = 2.6 * peak(-19, 4) - 3 * peak(-5, 1.9) + 13 * peak(0, 2.3)
-                       - 6 * peak(5, 2.2) + 4.3 * peak(21, 6)
-            let point = CGPoint(x: position, y: 14 + height)
-            trace.addLine(to: point)
-            distance += hypot(point.x - last.x, point.y - last.y)
-            while distance >= Double(samples.count) * 0.25 { samples.append(point) }
-            last = point
-        }
+        material = .hudWindow
+        blendingMode = .behindWindow
+        state = .active
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.addSublayer(tintLayer)
+        sheenLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        sheenLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        layer?.addSublayer(sheenLayer)
+        rimLayer.fillColor = nil
+        rimLayer.lineWidth = 1.0
+        layer?.addSublayer(rimLayer)
+        outerLayer.fillColor = nil
+        outerLayer.lineWidth = 0.75
+        layer?.addSublayer(outerLayer)
+        updateAppearanceColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func start(reducedMotion: Bool) {
+    var isDarkMode: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    private static func roundedMask(size: NSSize, radius: CGFloat) -> NSImage {
+        let img = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        return img
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let radius = min(cornerRadiusValue, min(bounds.width, bounds.height) / 2)
+        maskImage = Self.roundedMask(size: bounds.size, radius: radius)
+        layer?.cornerRadius = radius
+        layer?.masksToBounds = true
+        tintLayer.frame = bounds
+        tintLayer.cornerRadius = radius
+        sheenLayer.frame = bounds
+        sheenLayer.cornerRadius = radius
+        rimLayer.frame = bounds
+        outerLayer.frame = bounds
+        rimLayer.path = CGPath(roundedRect: bounds.insetBy(dx: 0.85, dy: 0.85), cornerWidth: max(0, radius - 0.85), cornerHeight: max(0, radius - 0.85), transform: nil)
+        outerLayer.path = CGPath(roundedRect: bounds.insetBy(dx: 0.375, dy: 0.375), cornerWidth: max(0, radius - 0.375), cornerHeight: max(0, radius - 0.375), transform: nil)
+        updateAppearanceColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearanceColors()
+    }
+
+    func updateAppearanceColors(highlighted: Bool = false) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if isDarkMode {
+            material = .hudWindow
+            let alpha: CGFloat = highlighted ? 0.52 : 0.68
+            tintLayer.backgroundColor = NSColor(srgbRed: 13/255, green: 14/255, blue: 17/255, alpha: alpha).cgColor
+            sheenLayer.colors = [
+                NSColor.white.withAlphaComponent(highlighted ? 0.22 : 0.15).cgColor,
+                NSColor.white.withAlphaComponent(0.02).cgColor,
+                NSColor.clear.cgColor
+            ]
+            sheenLayer.locations = [0, 0.44, 1]
+            rimLayer.strokeColor = NSColor.white.withAlphaComponent(highlighted ? 0.42 : 0.30).cgColor
+            outerLayer.strokeColor = NSColor.black.withAlphaComponent(0.42).cgColor
+        } else {
+            material = .popover
+            let alpha: CGFloat = highlighted ? 0.90 : 0.76
+            tintLayer.backgroundColor = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: alpha).cgColor
+            sheenLayer.colors = [
+                NSColor.white.withAlphaComponent(0.66).cgColor,
+                NSColor.white.withAlphaComponent(0.08).cgColor,
+                NSColor.clear.cgColor
+            ]
+            sheenLayer.locations = [0, 0.48, 1]
+            rimLayer.strokeColor = NSColor.white.withAlphaComponent(0.92).cgColor
+            outerLayer.strokeColor = NSColor(srgbRed: 16/255, green: 18/255, blue: 22/255, alpha: 0.12).cgColor
+        }
+        CATransaction.commit()
+    }
+}
+
+@MainActor
+private final class ReminderCheckGlyphView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let ink = dark
+            ? NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.95)
+            : NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.92)
+        let cx = bounds.midX
+        let cy = bounds.midY
+        ctx.setStrokeColor(ink.cgColor)
+        ctx.setLineWidth(2.05)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.move(to: CGPoint(x: cx - 5.2, y: cy + 0.1))
+        ctx.addLine(to: CGPoint(x: cx - 1.5, y: cy - 3.6))
+        ctx.addLine(to: CGPoint(x: cx + 5.4, y: cy + 3.6))
+        ctx.strokePath()
+    }
+}
+
+@MainActor
+final class ReminderCheckOrb: NSButton {
+    let glass = ReminderGlassSurface(frame: .zero)
+    private let markView = ReminderCheckGlyphView(frame: .zero)
+    private var tracking: NSTrackingArea?
+    private var hovered = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        title = ""
+        wantsLayer = true
+        setAccessibilityLabel("知道了")
+        toolTip = "知道了"
+        glass.cornerRadiusValue = 22
+        glass.autoresizingMask = [.width, .height]
+        addSubview(glass)
+        markView.autoresizingMask = [.width, .height]
+        addSubview(markView)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        glass.frame = bounds
+        glass.cornerRadiusValue = min(bounds.width, bounds.height) / 2
+        glass.layoutSubtreeIfNeeded()
+        markView.frame = bounds
+        updateInk()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateInk()
+    }
+
+    func updateInk() {
+        glass.updateAppearanceColors(highlighted: hovered)
+        markView.needsDisplay = true
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        updateInk()
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                self.layer?.setAffineTransform(CGAffineTransform(scaleX: 1.05, y: 1.05))
+            }
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        updateInk()
+        layer?.setAffineTransform(.identity)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            layer?.setAffineTransform(CGAffineTransform(scaleX: 0.93, y: 0.93))
+        }
+        super.mouseDown(with: event)
+        layer?.setAffineTransform(.identity)
+    }
+}
+
+@MainActor
+final class ReminderHostView: NSView {
+    var onHoverChanged: ((Bool) -> Void)?
+    var onAppearanceChanged: (() -> Void)?
+    private var tracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { onHoverChanged?(true) }
+    override func mouseExited(with event: NSEvent) { onHoverChanged?(false) }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChanged?()
+    }
+}
+
+@MainActor
+final class ReminderPulse: NSView {
+    static let period = 3.6
+    private static let activeDuration = 2.85
+    private var link: CADisplayLink?
+    private var startTime = 0.0
+    private(set) var elapsed = 0.0
+    private(set) var kind: ReminderGlyphKind = .water
+    private var reducedMotion = false
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func start(kind: ReminderGlyphKind = .water, reducedMotion: Bool) {
         stop()
-        setElapsed(reducedMotion ? 2 : 0)
+        self.kind = kind
+        self.reducedMotion = reducedMotion
+        setElapsed(reducedMotion ? Self.activeDuration : 0)
         guard !reducedMotion else { return }
         startTime = CACurrentMediaTime()
         let driver = displayLink(target: self, selector: #selector(step))
@@ -52,68 +283,301 @@ final class ReminderPulse: NSView {
     }
 
     @objc private func step(_ driver: CADisplayLink) {
-        setElapsed(max(0, driver.targetTimestamp - startTime))
+        let dt = max(0, driver.targetTimestamp - startTime)
+        setElapsed(dt)
+        if dt >= Self.activeDuration { stop() }
     }
 
     func setElapsed(_ seconds: Double) {
-        phase = seconds.truncatingRemainder(dividingBy: Self.period) / Self.period
+        elapsed = max(0, seconds)
         needsDisplay = true
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let index = Int(phase * Double(samples.count))
-        let head = samples[index]
-        let tailLength = samples.count / 3
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!
-        context.beginTransparencyLayer(auxiliaryInfo: nil)
-        let baseline = CGGradient(colorsSpace: space, colors: [blue.withAlphaComponent(0).cgColor,
-            blue.withAlphaComponent(0.62).cgColor, mint.withAlphaComponent(0.55).cgColor,
-            blue.withAlphaComponent(0.62).cgColor, violet.withAlphaComponent(0).cgColor] as CFArray,
-            locations: [0, 0.14, 0.52, 0.86, 1])!
-        context.saveGState()
-        context.addPath(trace)
-        context.setLineWidth(1.15)
-        context.setLineJoin(.round)
-        context.replacePathWithStrokedPath()
-        context.clip()
-        context.drawLinearGradient(baseline, start: samples.first!, end: samples.last!, options: [])
-        context.restoreGState()
+    private static func clamp01(_ v: Double) -> Double { max(0, min(1, v)) }
+    private static func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
+    private static func smoothstep(_ e0: Double, _ e1: Double, _ x: Double) -> Double {
+        let t = clamp01((x - e0) / (e1 - e0))
+        return t * t * (3 - 2 * t)
+    }
+    private static func easeInOutCubic(_ t: Double) -> Double {
+        t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+    }
 
-        let trail = CGGradient(colorsSpace: space, colors: [violet.withAlphaComponent(0).cgColor,
-            violet.withAlphaComponent(0.7).cgColor, blue.cgColor, mint.cgColor, NSColor.white.cgColor] as CFArray,
-            locations: [0, 0.35, 0.62, 0.92, 1])!
-        for wrap in [0, samples.count] {
-            let first = max(0, index + wrap - tailLength)
-            let last = min(samples.count - 1, index + wrap)
-            guard last > first else { continue }
-            let path = CGMutablePath()
-            path.addLines(between: Array(samples[first...last]))
-            let end = CGPoint(x: head.x + (wrap == 0 ? 0 : bounds.width - 24), y: 14)
-            let start = CGPoint(x: end.x - 106, y: 14)
-            for (width, alpha) in [(10.0, 0.06), (5.0, 0.16), (1.7, 1.0)] {
-                context.saveGState()
-                context.addPath(path)
-                context.setLineWidth(width)
-                context.setLineJoin(.round)
-                context.replacePathWithStrokedPath()
-                context.clip()
-                context.setAlpha(alpha)
-                context.drawLinearGradient(trail, start: start, end: end, options: [])
-                context.restoreGState()
-            }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let ink = dark
+            ? NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.96)
+            : NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.94)
+
+        ctx.saveGState()
+        ctx.scaleBy(x: bounds.width / 28.0, y: bounds.height / 28.0)
+        let ms = elapsed * 1000.0
+        switch kind {
+        case .water: drawWater(ctx, ms: ms, ink: ink)
+        case .stand: drawStand(ctx, ms: ms, ink: ink)
+        case .eye:   drawEye(ctx, ms: ms, ink: ink)
+        case .bell:  drawBell(ctx, ms: ms, ink: ink)
         }
-        let intensity = min(1, min(phase, 1 - phase) * 22)
-        let glow = CGGradient(colorsSpace: space, colors: [mint.withAlphaComponent(0.83 * intensity).cgColor,
-            blue.withAlphaComponent(0.29 * intensity).cgColor, blue.withAlphaComponent(0).cgColor] as CFArray,
-            locations: [0, 0.36, 1])!
-        context.drawRadialGradient(glow, startCenter: head, startRadius: 0, endCenter: head, endRadius: 13, options: [])
-        context.setFillColor(NSColor.white.withAlphaComponent(intensity).cgColor)
-        context.fillEllipse(in: NSRect(x: head.x - 2.25, y: head.y - 2.25, width: 4.5, height: 4.5))
-        let edges = CGGradient(colorsSpace: space, colors: [NSColor.clear.cgColor, NSColor.white.cgColor,
-            NSColor.white.cgColor, NSColor.clear.cgColor] as CFArray, locations: [0, 0.06, 0.94, 1])!
-        context.setBlendMode(.destinationIn)
-        context.drawLinearGradient(edges, start: samples.first!, end: samples.last!, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        context.endTransparencyLayer()
+        ctx.restoreGState()
+    }
+
+    private func dropletPath() -> CGPath {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: 14.0, y: 2.6))
+        p.addCurve(to: CGPoint(x: 21.8, y: 17.0), control1: CGPoint(x: 14.6, y: 4.2), control2: CGPoint(x: 21.8, y: 11.6))
+        p.addArc(center: CGPoint(x: 14.0, y: 17.0), radius: 7.8, startAngle: 0, endAngle: .pi, clockwise: false)
+        p.addCurve(to: CGPoint(x: 14.0, y: 2.6), control1: CGPoint(x: 6.2, y: 11.6), control2: CGPoint(x: 13.4, y: 4.2))
+        p.closeSubpath()
+        return p
+    }
+
+    private func drawWater(_ ctx: CGContext, ms: Double, ink: NSColor) {
+        let yEmpty = 23.6
+        let yCalm = 13.0
+        var y = yCalm
+        var env = 0.0
+        var phase = 0.0
+
+        if !reducedMotion {
+            let t = max(0, ms - 380.0)
+            let u = Self.clamp01(t / 1260.0)
+            let rise = 1.0 - pow(1.0 - u, 2.35)
+            y = Self.lerp(yEmpty, yCalm, rise)
+            let damp = t <= 1180.0 ? 1.0 : exp(-3.4 * ((t - 1180.0) / 1000.0))
+            env = Self.smoothstep(0, 200, t) * damp * (1.0 - Self.smoothstep(2080, 2320, t))
+            phase = (t / 1000.0) * Double.pi * 3.85
+        }
+
+        let tilt = sin(phase) * 2.65 * env
+        let crest = cos(phase * 1.32 + 0.55) * 1.65 * env
+        let yL = y + tilt
+        let yM = y - crest * 0.48
+        let yR = y - tilt
+
+        let drop = dropletPath()
+        ctx.saveGState()
+        ctx.addPath(drop)
+        ctx.clip()
+
+        // Translucent counter-tilted rear meniscus
+        let bTilt = -sin(phase + 0.85) * 2.15 * env
+        let bCrest = sin(phase * 1.25) * 1.2 * env
+        let by = y - 0.75 * env
+        let byL = by + bTilt
+        let byM = by + bCrest * 0.4
+        let byR = by - bTilt
+        let back = CGMutablePath()
+        back.move(to: CGPoint(x: 4, y: byL))
+        back.addCurve(to: CGPoint(x: 14, y: byM), control1: CGPoint(x: 9, y: byL + bCrest), control2: CGPoint(x: 11.5, y: byM - bCrest * 0.5))
+        back.addCurve(to: CGPoint(x: 24, y: byR), control1: CGPoint(x: 16.5, y: byM + bCrest * 0.5), control2: CGPoint(x: 19, y: byR - bCrest))
+        back.addLine(to: CGPoint(x: 24, y: 27.5))
+        back.addLine(to: CGPoint(x: 4, y: 27.5))
+        back.closeSubpath()
+        ctx.setFillColor(ink.withAlphaComponent(0.14 + 0.24 * env).cgColor)
+        ctx.addPath(back)
+        ctx.fillPath()
+
+        // Front rising water mass + crisp meniscus rim
+        let wave = CGMutablePath()
+        wave.move(to: CGPoint(x: 4, y: yL))
+        wave.addCurve(to: CGPoint(x: 14, y: yM), control1: CGPoint(x: 8.4, y: yL - crest * 1.15), control2: CGPoint(x: 11.2, y: yM + crest * 0.65))
+        wave.addCurve(to: CGPoint(x: 24, y: yR), control1: CGPoint(x: 16.8, y: yM - crest * 0.65), control2: CGPoint(x: 19.6, y: yR + crest * 1.15))
+        let fill = wave.mutableCopy()!
+        fill.addLine(to: CGPoint(x: 24, y: 27.5))
+        fill.addLine(to: CGPoint(x: 4, y: 27.5))
+        fill.closeSubpath()
+        ctx.setFillColor(ink.withAlphaComponent(0.90).cgColor)
+        ctx.addPath(fill)
+        ctx.fillPath()
+
+        ctx.setStrokeColor(ink.withAlphaComponent(0.95).cgColor)
+        ctx.setLineWidth(1.15)
+        ctx.setLineCap(.round)
+        ctx.addPath(wave)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // Outer teardrop outline
+        ctx.setStrokeColor(ink.withAlphaComponent(0.94).cgColor)
+        ctx.setLineWidth(1.75)
+        ctx.setLineJoin(.round)
+        ctx.addPath(drop)
+        ctx.strokePath()
+    }
+
+    private func drawStand(_ ctx: CGContext, ms: Double, ink: NSColor) {
+        var standP = 1.0
+        var raiseP = 1.0
+        var raiseFore = 1.0
+        var lowerP = 1.0
+        var lowerFore = 1.0
+        var apexBreath = 0.0
+
+        if !reducedMotion {
+            let t = max(0, ms - 380.0)
+            standP = Self.easeInOutCubic(Self.clamp01(t / 700.0))
+            raiseP = Self.easeInOutCubic(Self.clamp01((t - 520.0) / 760.0))
+            raiseFore = Self.easeInOutCubic(Self.clamp01((t - 600.0) / 780.0))
+            lowerP = Self.easeInOutCubic(Self.clamp01((t - 1460.0) / 680.0))
+            lowerFore = Self.easeInOutCubic(Self.clamp01((t - 1530.0) / 700.0))
+            apexBreath = sin(Self.clamp01((t - 1200.0) / 380.0) * Double.pi)
+        }
+
+        let cx = 14.0
+        let footY = 24.8
+        let stretchLift = raiseP * (1.0 - lowerP)
+
+        let footDx = Self.lerp(2.85, 2.35, standP)
+        let hipY = Self.lerp(19.75, 16.50, standP) - stretchLift * 0.35 - apexBreath * 0.16
+        let hipDx = Self.lerp(1.58, 1.48, standP)
+        let kneeDx = Self.lerp(3.85, 2.02, standP)
+        let kneeY = Self.lerp(21.35, 20.65, standP)
+
+        let torsoH = Self.lerp(5.15, 6.20, standP) + stretchLift * 0.48 + apexBreath * 0.18
+        let shY = hipY - torsoH
+        let shDx = Self.lerp(2.55, 2.65, standP)
+        let waistDx = Self.lerp(1.92, 1.88, standP)
+        let midY = shY + torsoH * 0.56
+        let headY = shY - Self.lerp(3.40, 3.68, standP)
+
+        let baseT1 = Self.lerp(46, 22, standP)
+        let baseT2 = Self.lerp(24, 8, standP)
+        var t1 = Self.lerp(baseT1, 145, raiseP)
+        var t2 = Self.lerp(baseT2, 192, raiseFore)
+        t1 = Self.lerp(t1, 18, lowerP)
+        t2 = Self.lerp(t2, 6, lowerFore)
+
+        let rad1 = t1 * Double.pi / 180.0
+        let rad2 = t2 * Double.pi / 180.0
+        let rShX = cx + shDx
+        let rElbX = rShX + 3.85 * sin(rad1)
+        let rElbY = shY + 3.85 * cos(rad1)
+        let rWriX = rElbX + 3.75 * sin(rad2)
+        let rWriY = rElbY + 3.75 * cos(rad2)
+        let mir: (Double) -> Double = { 2 * cx - $0 }
+
+        ctx.setFillColor(ink.cgColor)
+        ctx.setStrokeColor(ink.cgColor)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // Head
+        ctx.fillEllipse(in: CGRect(x: cx - 2.25, y: headY - 2.25, width: 4.5, height: 4.5))
+
+        // Sculpted torso
+        let torso = CGMutablePath()
+        torso.move(to: CGPoint(x: mir(rShX), y: shY))
+        torso.addLine(to: CGPoint(x: rShX, y: shY))
+        torso.addQuadCurve(to: CGPoint(x: cx + hipDx, y: hipY), control: CGPoint(x: cx + waistDx, y: midY))
+        torso.addLine(to: CGPoint(x: cx - hipDx, y: hipY))
+        torso.addQuadCurve(to: CGPoint(x: mir(rShX), y: shY), control: CGPoint(x: cx - waistDx, y: midY))
+        torso.closeSubpath()
+        ctx.addPath(torso)
+        ctx.fillPath()
+        ctx.setLineWidth(1.25)
+        ctx.addPath(torso)
+        ctx.strokePath()
+
+        // Articulated legs (feet grounded at footY)
+        ctx.setLineWidth(2.05)
+        for sign in [-1.0, 1.0] {
+            let leg = CGMutablePath()
+            leg.move(to: CGPoint(x: cx + sign * hipDx, y: hipY))
+            leg.addLine(to: CGPoint(x: cx + sign * kneeDx, y: kneeY))
+            leg.addLine(to: CGPoint(x: cx + sign * footDx, y: footY))
+            ctx.addPath(leg)
+            ctx.strokePath()
+        }
+
+        // Articulated arms (shoulder -> elbow -> wrist FK)
+        ctx.setLineWidth(1.9)
+        let armR = CGMutablePath()
+        armR.move(to: CGPoint(x: rShX, y: shY))
+        armR.addLine(to: CGPoint(x: rElbX, y: rElbY))
+        armR.addLine(to: CGPoint(x: rWriX, y: rWriY))
+        ctx.addPath(armR)
+        ctx.strokePath()
+
+        let armL = CGMutablePath()
+        armL.move(to: CGPoint(x: mir(rShX), y: shY))
+        armL.addLine(to: CGPoint(x: mir(rElbX), y: rElbY))
+        armL.addLine(to: CGPoint(x: mir(rWriX), y: rWriY))
+        ctx.addPath(armL)
+        ctx.strokePath()
+    }
+
+    private func drawEye(_ ctx: CGContext, ms: Double, ink: NSColor) {
+        ctx.saveGState()
+        let scale = 26.0 / 24.0
+        ctx.translateBy(x: 1.0, y: 1.0)
+        ctx.scaleBy(x: scale, y: scale)
+
+        let b1 = reducedMotion ? 0.0 : sin(Self.clamp01((ms - 420.0) / 560.0) * Double.pi)
+        let b2 = reducedMotion ? 0.0 : sin(Self.clamp01((ms - 1650.0) / 480.0) * Double.pi) * 0.85
+        let blink = max(b1, b2)
+        let topY = 5.0 + 8.6 * blink
+        let botY = 19.0 - 5.4 * blink
+
+        ctx.setStrokeColor(ink.cgColor)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.setLineWidth(1.65)
+        let top = CGMutablePath()
+        top.move(to: CGPoint(x: 2.6, y: 12))
+        top.addQuadCurve(to: CGPoint(x: 21.4, y: 12), control: CGPoint(x: 12, y: topY))
+        ctx.addPath(top)
+        ctx.strokePath()
+
+        ctx.setStrokeColor(ink.withAlphaComponent(0.82).cgColor)
+        ctx.setLineWidth(1.55)
+        let bot = CGMutablePath()
+        bot.move(to: CGPoint(x: 2.6, y: 12))
+        bot.addQuadCurve(to: CGPoint(x: 21.4, y: 12), control: CGPoint(x: 12, y: botY))
+        ctx.addPath(bot)
+        ctx.strokePath()
+
+        let r = 2.7 * max(0.0, 1.0 - blink * 1.35)
+        if r > 0.1 {
+            ctx.setFillColor(ink.cgColor)
+            ctx.fillEllipse(in: CGRect(x: 12 - r, y: 12 - r, width: r * 2, height: r * 2))
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawBell(_ ctx: CGContext, ms: Double, ink: NSColor) {
+        var angle = 0.0
+        if !reducedMotion {
+            let t = max(0, ms - 380.0) / 1000.0
+            let env = Self.smoothstep(0, 0.12, t) * exp(-3.0 * t) * (1.0 - Self.smoothstep(1.55, 1.85, t))
+            angle = sin(t * Double.pi * 4.4) * 0.24 * env
+        }
+        ctx.saveGState()
+        ctx.translateBy(x: 14, y: 5.5)
+        ctx.rotate(by: angle)
+        ctx.translateBy(x: -14, y: -5.5)
+
+        ctx.setStrokeColor(ink.cgColor)
+        ctx.setLineWidth(1.75)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        let body = CGMutablePath()
+        body.move(to: CGPoint(x: 6.2, y: 19.6))
+        body.addLine(to: CGPoint(x: 21.8, y: 19.6))
+        body.addLine(to: CGPoint(x: 19.8, y: 15.6))
+        body.addLine(to: CGPoint(x: 19.8, y: 11.4))
+        body.addArc(center: CGPoint(x: 14, y: 11.4), radius: 5.8, startAngle: 0, endAngle: .pi, clockwise: true)
+        body.addLine(to: CGPoint(x: 8.2, y: 15.6))
+        body.closeSubpath()
+        ctx.addPath(body)
+        ctx.strokePath()
+
+        let clapper = CGMutablePath()
+        clapper.move(to: CGPoint(x: 11.7, y: 22.3))
+        clapper.addQuadCurve(to: CGPoint(x: 16.3, y: 22.3), control: CGPoint(x: 14, y: 24.4))
+        ctx.addPath(clapper)
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 }

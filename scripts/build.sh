@@ -19,7 +19,8 @@ for arch in arm64 x86_64; do
     swiftc -O -parse-as-library -target "${arch}-apple-macosx${minimum}" src/macos/*.swift -o "$work/$arch"
 done
 lipo -create "$work/arm64" "$work/x86_64" -output "$binary"
-lipo "$binary" -verify_arch arm64 x86_64
+lipo "$binary" -verify_arch arm64
+lipo "$binary" -verify_arch x86_64
 icons="$work/AppIcon.iconset"
 mkdir -p "$icons"
 for size in 16 32 128 256 512; do

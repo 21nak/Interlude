@@ -205,19 +205,152 @@ function skipMissedReminders() {
   for (const item of missed) item.due=now+item.minutes*60000
   save()
 }
-function showReminder(text,minutes,preview=false) {
+const REMINDER_DROP_PATH='M14 2.6 C14.6 4.2 21.8 11.6 21.8 17.0 A7.8 7.8 0 0 1 6.2 17.0 C6.2 11.6 13.4 4.2 14 2.6 Z'
+const periodLabels={morning:'清晨风景',afternoon:'午后风景',evening:'傍晚风景',night:'夜间风景'}
+function resolveReminderIcon(text,explicit) {
+  if (['water','stand','eye','bell'].includes(explicit)) return explicit
+  const s=String(text || '').toLowerCase()
+  if (/水|饮|茶|咖啡|water|drink|cup/.test(s)) return 'water'
+  if (/站|起|走|伸|腰|背|活动|stand|stretch|walk/.test(s)) return 'stand'
+  if (/眼|眺|眨|目|视|eye|blink/.test(s)) return 'eye'
+  return 'bell'
+}
+function reminderGlyphMarkup(id,kind,size=22) {
+  if (kind==='water') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" data-gkind="water"><defs><clipPath id="${id}Clip"><path d="${REMINDER_DROP_PATH}"/></clipPath></defs><g clip-path="url(#${id}Clip)"><path class="g-back" d="M4 13 L24 13 V27.5 H4 Z" fill="currentColor" opacity=".14"/><path class="g-fill" d="M4 13 L24 13 V27.5 H4 Z" fill="currentColor" opacity=".90"/><path class="g-rim" d="M4 13 L24 13" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" opacity=".95"/></g><path d="${REMINDER_DROP_PATH}" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" opacity=".94"/></svg>`
+  }
+  if (kind==='stand') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" data-gkind="stand"><circle class="g-head" cx="14" cy="6.62" r="2.25" fill="currentColor" stroke="none"/><path class="g-torso" d="M11.35 10.30 L16.65 10.30 Q15.88 13.77 15.48 16.50 L12.52 16.50 Q12.12 13.77 11.35 10.30 Z" fill="currentColor" stroke="currentColor" stroke-width="1.25"/><path class="g-legL" d="M12.52 16.50 L11.98 20.65 L11.65 24.80" stroke-width="2.05"/><path class="g-legR" d="M15.48 16.50 L16.02 20.65 L16.35 24.80" stroke-width="2.05"/><path class="g-armL" d="M11.35 10.30 L10.16 13.96 L9.77 17.69" stroke-width="1.9"/><path class="g-armR" d="M16.65 10.30 L17.84 13.96 L18.23 17.69" stroke-width="1.9"/></svg>`
+  }
+  if (kind==='eye') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" data-gkind="eye"><path class="g-top" d="M2.6 12 Q12 5 21.4 12" stroke-width="1.65"/><path class="g-bot" d="M2.6 12 Q12 19 21.4 12" stroke-width="1.55" opacity=".82"/><circle class="g-pupil" cx="12" cy="12" r="2.7" fill="currentColor" stroke="none"/></svg>`
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" data-gkind="bell"><g class="g-bell"><path d="M6.2 19.6 H21.8 L19.8 15.6 V11.4 A5.8 5.8 0 0 0 8.2 11.4 V15.6 Z"/><path d="M11.7 22.3 Q14 24.4 16.3 22.3"/></g></svg>`
+}
+const clamp01=v=>Math.max(0,Math.min(1,v))
+const lerpNum=(a,b,t)=>a+(b-a)*t
+const smoothStep=(e0,e1,x)=>{const t=clamp01((x-e0)/(e1-e0));return t*t*(3-2*t)}
+const easeInOut3=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2
+function poseReminderGlyph(container,kind,elapsedMs,mode='toast') {
+  const svg=container?.querySelector('svg')
+  if (!svg) return
+  const staticNow=reducedMotion.matches || mode==='rest'
+  if (kind==='water') {
+    const yEmpty=23.6,yCalm=13.0
+    let y=yCalm,env=0,phase=0
+    if (!staticNow) {
+      if (mode==='hover' && elapsedMs<220) {
+        const d=easeInOut3(clamp01(elapsedMs/220))
+        y=lerpNum(yCalm,yEmpty,d);env=Math.sin(d*Math.PI)*.55;phase=(elapsedMs/1000)*Math.PI*3.8
+      } else {
+        const start=mode==='hover'?220:380
+        const t=Math.max(0,elapsedMs-start)
+        const dur=mode==='hover'?1180:1260
+        const rise=1-Math.pow(1-clamp01(t/dur),2.35)
+        y=lerpNum(yEmpty,yCalm,rise)
+        const damp=t<=dur-80?1:Math.exp(-3.4*((t-(dur-80))/1000))
+        env=smoothStep(0,190,t)*damp*(1-smoothStep(dur+800,dur+1060,t))
+        phase=(t/1000)*Math.PI*3.85
+      }
+    }
+    const tilt=Math.sin(phase)*2.65*env,crest=Math.cos(phase*1.32+.55)*1.65*env
+    const yL=y+tilt,yM=y-crest*.48,yR=y-tilt
+    const wave=`M4 ${yL.toFixed(2)} C8.4 ${(yL-crest*1.15).toFixed(2)} 11.2 ${(yM+crest*.65).toFixed(2)} 14 ${yM.toFixed(2)} C16.8 ${(yM-crest*.65).toFixed(2)} 19.6 ${(yR+crest*1.15).toFixed(2)} 24 ${yR.toFixed(2)}`
+    svg.querySelector('.g-fill')?.setAttribute('d',`${wave} L24 27.5 L4 27.5 Z`)
+    svg.querySelector('.g-rim')?.setAttribute('d',wave)
+    const bTilt=-Math.sin(phase+.85)*2.15*env,bCrest=Math.sin(phase*1.25)*1.2*env,by=y-.75*env
+    const byL=by+bTilt,byM=by+bCrest*.4,byR=by-bTilt
+    const back=svg.querySelector('.g-back')
+    back?.setAttribute('d',`M4 ${byL.toFixed(2)} C9 ${(byL+bCrest).toFixed(2)} 11.5 ${(byM-bCrest*.5).toFixed(2)} 14 ${byM.toFixed(2)} C16.5 ${(byM+bCrest*.5).toFixed(2)} 19 ${(byR-bCrest).toFixed(2)} 24 ${byR.toFixed(2)} L24 27.5 L4 27.5 Z`)
+    back?.setAttribute('opacity',(.14+.24*env).toFixed(3))
+    return
+  }
+  if (kind==='stand') {
+    let standP=1,raiseP=1,raiseFore=1,lowerP=1,lowerFore=1,breath=0
+    if (!staticNow) {
+      if (mode==='hover' && elapsedMs<240) {
+        standP=1-easeInOut3(clamp01(elapsedMs/240));raiseP=raiseFore=lowerP=lowerFore=0
+      } else {
+        const t=Math.max(0,elapsedMs-(mode==='hover'?240:380))
+        standP=easeInOut3(clamp01(t/700))
+        raiseP=easeInOut3(clamp01((t-520)/760))
+        raiseFore=easeInOut3(clamp01((t-600)/780))
+        lowerP=easeInOut3(clamp01((t-1460)/680))
+        lowerFore=easeInOut3(clamp01((t-1530)/700))
+        breath=Math.sin(clamp01((t-1200)/380)*Math.PI)
+      }
+    }
+    const cx=14,footY=24.8,lift=raiseP*(1-lowerP)
+    const footDx=lerpNum(2.85,2.35,standP),hipY=lerpNum(19.75,16.5,standP)-lift*.35-breath*.16
+    const hipDx=lerpNum(1.58,1.48,standP),kneeDx=lerpNum(3.85,2.02,standP),kneeY=lerpNum(21.35,20.65,standP)
+    const torsoH=lerpNum(5.15,6.2,standP)+lift*.48+breath*.18,shY=hipY-torsoH,shDx=lerpNum(2.55,2.65,standP)
+    const waistDx=lerpNum(1.92,1.88,standP),midY=shY+torsoH*.56,headY=shY-lerpNum(3.4,3.68,standP)
+    let t1=lerpNum(lerpNum(46,22,standP),145,raiseP),t2=lerpNum(lerpNum(24,8,standP),192,raiseFore)
+    t1=lerpNum(t1,18,lowerP)*Math.PI/180;t2=lerpNum(t2,6,lowerFore)*Math.PI/180
+    const rShX=cx+shDx,rElbX=rShX+3.85*Math.sin(t1),rElbY=shY+3.85*Math.cos(t1)
+    const rWriX=rElbX+3.75*Math.sin(t2),rWriY=rElbY+3.75*Math.cos(t2)
+    const mir=x=>2*cx-x
+    svg.querySelector('.g-head')?.setAttribute('cy',headY.toFixed(2))
+    svg.querySelector('.g-torso')?.setAttribute('d',`M${mir(rShX).toFixed(2)} ${shY.toFixed(2)} L${rShX.toFixed(2)} ${shY.toFixed(2)} Q${(cx+waistDx).toFixed(2)} ${midY.toFixed(2)} ${(cx+hipDx).toFixed(2)} ${hipY.toFixed(2)} L${(cx-hipDx).toFixed(2)} ${hipY.toFixed(2)} Q${(cx-waistDx).toFixed(2)} ${midY.toFixed(2)} ${mir(rShX).toFixed(2)} ${shY.toFixed(2)} Z`)
+    svg.querySelector('.g-legL')?.setAttribute('d',`M${(cx-hipDx).toFixed(2)} ${hipY.toFixed(2)} L${(cx-kneeDx).toFixed(2)} ${kneeY.toFixed(2)} L${(cx-footDx).toFixed(2)} ${footY.toFixed(2)}`)
+    svg.querySelector('.g-legR')?.setAttribute('d',`M${(cx+hipDx).toFixed(2)} ${hipY.toFixed(2)} L${(cx+kneeDx).toFixed(2)} ${kneeY.toFixed(2)} L${(cx+footDx).toFixed(2)} ${footY.toFixed(2)}`)
+    svg.querySelector('.g-armL')?.setAttribute('d',`M${mir(rShX).toFixed(2)} ${shY.toFixed(2)} L${mir(rElbX).toFixed(2)} ${rElbY.toFixed(2)} L${mir(rWriX).toFixed(2)} ${rWriY.toFixed(2)}`)
+    svg.querySelector('.g-armR')?.setAttribute('d',`M${rShX.toFixed(2)} ${shY.toFixed(2)} L${rElbX.toFixed(2)} ${rElbY.toFixed(2)} L${rWriX.toFixed(2)} ${rWriY.toFixed(2)}`)
+    return
+  }
+  if (kind==='eye') {
+    const t=elapsedMs-(mode==='hover'?-320:0)
+    const b1=staticNow?0:Math.sin(clamp01((t-420)/560)*Math.PI)
+    const b2=staticNow || mode==='hover'?0:Math.sin(clamp01((t-1650)/480)*Math.PI)*.85
+    const blink=Math.max(b1,b2)
+    svg.querySelector('.g-top')?.setAttribute('d',`M2.6 12 Q12 ${(5+8.6*blink).toFixed(2)} 21.4 12`)
+    svg.querySelector('.g-bot')?.setAttribute('d',`M2.6 12 Q12 ${(19-5.4*blink).toFixed(2)} 21.4 12`)
+    svg.querySelector('.g-pupil')?.setAttribute('r',(2.7*Math.max(0,1-blink*1.35)).toFixed(2))
+    return
+  }
+  let deg=0
+  if (!staticNow) {
+    const t=Math.max(0,elapsedMs-(mode==='hover'?40:380))/1000
+    deg=Math.sin(t*Math.PI*4.4)*14*smoothStep(0,.12,t)*Math.exp(-3*t)*(1-smoothStep(1.55,1.85,t))
+  }
+  svg.querySelector('.g-bell')?.setAttribute('transform',`rotate(${deg.toFixed(2)} 14 5.5)`)
+}
+function playGlyphContainer(container,kind,mode='toast') {
+  if (!container) return
+  if (container._raf) cancelAnimationFrame(container._raf)
+  container._raf=0
+  if (reducedMotion.matches) {poseReminderGlyph(container,kind,0,'rest');return}
+  const dur=mode==='hover'?2450:2800
+  const started=performance.now()
+  const step=now=>{
+    const dt=now-started
+    poseReminderGlyph(container,kind,dt,mode)
+    if (dt<dur && container.isConnected) container._raf=requestAnimationFrame(step)
+    else {poseReminderGlyph(container,kind,0,'rest');container._raf=0}
+  }
+  poseReminderGlyph(container,kind,0,mode)
+  container._raf=requestAnimationFrame(step)
+}
+let reminderGlyphSeq=0
+function showReminder(text,minutes,preview=false,explicitIcon) {
+  const iconKind=resolveReminderIcon(text,explicitIcon)
   const enabled=preview?byId('reminderSound').checked:prefs.reminderSound
   const volume=enabled?(preview?Number(byId('reminderVolume').value):prefs.reminderVolume):0
-  if (bridge) return send('reminder',{text,minutes,preview,volume})
+  if (bridge) return send('reminder',{text,minutes,preview,volume,icon:iconKind})
   const banner=byId('reminderBanner')
   if (modal.open) modal.append(banner)
   banner.querySelector('strong').textContent=text
-  banner.querySelector('small').textContent=`间奏 · 每 ${minutes} 分钟`
+  banner.querySelector('small').textContent=`${preview?'预览 · ':''}每 ${minutes} 分钟`
+  const glyphBox=byId('rbGlyph')
+  glyphBox.innerHTML=reminderGlyphMarkup(`rb${++reminderGlyphSeq}`,iconKind,28)
   banner.showPopover()
-  for (const animation of banner.getAnimations({subtree:true})) animation.currentTime=0
+  playGlyphContainer(glyphBox,iconKind,'toast')
   if (volume) playReminderTone(volume,banner)
-  clearTimeout(banner.hideTimer)
-  banner.hideTimer=setTimeout(()=>banner.hidePopover(),preview?4000:12000)
+  const ttl=preview?4000:12000
+  const arm=()=>{clearTimeout(banner.hideTimer);banner.hideTimer=setTimeout(()=>banner.hidePopover(),ttl)}
+  banner.onpointerenter=()=>clearTimeout(banner.hideTimer)
+  banner.onpointerleave=()=>{if (banner.matches(':popover-open')) arm()}
+  arm()
 }
 function playReminderTone(volume,banner) {
   audioReady()
@@ -430,18 +563,39 @@ function reminders() {
   dialog('自定义提醒',`<p class="hint reminderIntro">免打扰、镜像投屏和工作时段外暂停提醒。</p>
     <div class="row reminderAudio"><label class="line">提醒音效<input id="reminderSound" type="checkbox" ${prefs.reminderSound?'checked':''}></label>
     <label class="line">音量${choiceField('reminderVolume','提醒音量','%',reminderVolumes)}</label></div>
-    <div class="reminderList"><div id="reminderRows"></div><button class="addReminder" data-act="addReminder">${icon('plus')}添加提醒</button></div>
+    <div class="reminderList"><div id="reminderRows"></div><button class="addReminder" data-act="addReminder">${icon('plus')}添加提醒</button><div class="reminderPresets" id="reminderPresets"></div></div>
     <div class="actions"><span class="hint" id="about" role="alert"></span><button data-act="close">取消</button><button class="save" data-act="saveReminders">保存</button></div>`)
   for (const item of prefs.reminders) addReminderRow(item)
+  syncReminderPresets()
   byId('reminderSound').onchange=()=>{byId('reminderVolume').disabled=!byId('reminderSound').checked}
   byId('reminderSound').onchange()
+}
+const quickReminderPresets=[{text:'喝口水吧',minutes:40},{text:'站一下',minutes:45},{text:'放松眼睛',minutes:20}]
+function syncReminderPresets() {
+  const box=byId('reminderPresets')
+  const rows=byId('reminderRows')
+  if (!box || !rows) return
+  const existing=new Set([...rows.querySelectorAll('input[type=text]')].map(f=>f.value.trim()))
+  const full=rows.childElementCount>=maxReminders
+  const avail=full?[]:quickReminderPresets.filter(p=>!existing.has(p.text))
+  box.hidden=!avail.length
+  box.innerHTML=avail.map(p=>`<button type="button" data-act="quickReminder" data-qtext="${p.text}" data-qmin="${p.minutes}">+ ${p.text}</button>`).join('')
+}
+function updateRowGlyph(row) {
+  const box=row.querySelector('.reminderGlyph')
+  const text=row.querySelector('input[type=text]')?.value || ''
+  const kind=resolveReminderIcon(text)
+  if (box.dataset.kind===kind) return
+  box.dataset.kind=kind
+  box.innerHTML=reminderGlyphMarkup(`rg${++reminderGlyphSeq}`,kind,22)
+  poseReminderGlyph(box,kind,0,'rest')
 }
 function addReminderRow(item) {
   const rows=byId('reminderRows')
   if (rows.childElementCount>=maxReminders) return
   const row=document.createElement('div')
   row.className='group reminderRow'
-  row.innerHTML=`<div class="row">${icon('bell')}<input type="text" maxlength="24" placeholder="提醒我做什么？" aria-label="提醒内容"><input type="checkbox" aria-label="开启提醒">${button('removeReminder','close','移除此条提醒')}</div>
+  row.innerHTML=`<div class="row"><span class="reminderGlyph" aria-hidden="true"></span><input type="text" maxlength="24" placeholder="提醒我做什么？" aria-label="提醒内容"><input type="checkbox" aria-label="开启提醒">${button('removeReminder','close','移除此条提醒')}</div>
     <div class="row"><label class="line">每 <input aria-label="提醒间隔" type="number" min="1" max="720" required> 分钟</label><span class="dim"></span><button data-act="previewReminder">试一下</button></div>`
   const [text,enabled,minutes]=row.querySelectorAll('input')
   text.value=item?.text??''
@@ -449,13 +603,20 @@ function addReminderRow(item) {
   minutes.value=item?.minutes??40
   row.original=item
   row.oninput=()=>{
+    updateRowGlyph(row)
+    syncReminderPresets()
     const unchanged=item?.enabled && item.minutes===minutes.valueAsNumber
     row.querySelector('.dim').textContent=!enabled.checked?'已关闭':!unchanged?'保存后计时':!nextReminderTime()?'暂停中':item.due<=Date.now()?'即将提醒':'下次 '+new Date(item.due).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
     byId('about').textContent=''
   }
+  row.addEventListener('pointerenter',()=>{
+    const box=row.querySelector('.reminderGlyph')
+    if (box && !box._raf) playGlyphContainer(box,box.dataset.kind || resolveReminderIcon(text.value),'hover')
+  })
   rows.append(row)
   row.oninput()
   modal.querySelector('.addReminder').hidden=rows.childElementCount>=maxReminders
+  syncReminderPresets()
   if (!item) text.focus()
 }
 function readReminder(row) {
@@ -1138,6 +1299,32 @@ function displayLandscapes(period,primary) {
   const remaining=Object.keys(landscapeGroups).filter(group=>group!==period).flatMap(group=>landscapeGroups[group])
   return [...rotate(session.deck),...rotate(remaining)]
 }
+function sceneryMeta(source) {
+  const item=globalThis.SCENERY_META?.[source]
+  if (item) return item
+  const period=source?.match(/^scenery\/(morning|afternoon|evening|night)-/)?.[1] || landscapePeriod()
+  return {period,locationVerified:false,title:periodLabels[period] || '自然风景',region:'',intro:'',photographer:'',topTone:'dark',trScrim:.44,blScrim:.54}
+}
+function applySceneryPlaque(source) {
+  const meta=sceneryMeta(source)
+  app.dataset.topTone=meta.topTone || 'dark'
+  app.style.setProperty('--r-tr-scrim',String(meta.trScrim ?? .44))
+  app.style.setProperty('--r-bl-scrim',String(meta.blScrim ?? .54))
+  const plaque=byId('sceneryPlaque')
+  if (!plaque) return
+  plaque.dataset.verified=String(!!meta.locationVerified)
+  plaque.dataset.photo=source
+  byId('sceneryTitle').textContent=meta.title
+  byId('sceneryRegionText').textContent=meta.region || periodLabels[meta.period] || ''
+  byId('sceneryIntro').textContent=meta.intro || ''
+  byId('sceneryCredit').textContent=meta.photographer?`摄影 · ${meta.photographer}`:''
+  plaque.hidden=false
+  if (!reducedMotion.matches) {
+    plaque.classList.remove('is-swap')
+    void plaque.offsetWidth
+    plaque.classList.add('is-swap')
+  }
+}
 function changeLandscape(period=landscapePeriod()) {
   session.landscapePeriod=period
   const source=nextLandscape(period)
@@ -1147,14 +1334,27 @@ function changeLandscape(period=landscapePeriod()) {
   session.photo=photo
   photo.onload=()=>{
     if (session?.photo!==photo) return
-    const previous=app.querySelector('.landscape:last-of-type')
-    if (previous) {
-      app.querySelectorAll('.landscape').forEach(item=>{if (item!==previous) item.remove()})
-      previous.after(photo)
-      if (reducedMotion.matches) previous.remove()
-      else photo.onanimationend=()=>previous.remove()
-    } else app.prepend(photo)
-    if (bridge) send('scenery',{photos:displayLandscapes(period,source)})
+    const commit=()=>{
+      if (session?.photo!==photo) return
+      const previous=app.querySelector('.landscape:last-of-type')
+      if (previous) {
+        app.querySelectorAll('.landscape').forEach(item=>{if (item!==previous) item.remove()})
+        previous.after(photo)
+        if (reducedMotion.matches) previous.remove()
+        else photo.onanimationend=()=>previous.remove()
+      } else app.prepend(photo)
+      applySceneryPlaque(source)
+      if (bridge) {
+        const photos=displayLandscapes(period,source)
+        const captions=photos.map(path=>{
+          const m=sceneryMeta(path)
+          return {title:m.title,region:m.region || periodLabels[m.period] || '',intro:m.intro,topTone:m.topTone,trScrim:m.trScrim,blScrim:m.blScrim}
+        })
+        send('scenery',{photos,captions})
+      }
+    }
+    if (typeof photo.decode==='function') photo.decode().then(commit,commit)
+    else commit()
   }
   photo.src=source
   save()
@@ -1182,6 +1382,8 @@ function prepareScene(scene) {
     app.dataset.kind='rest'
     session.alternate=null
     byId('breakLeft').hidden=true
+    const head=app.querySelector('header')
+    if (head && !byId('restDoneBadge')) head.insertAdjacentHTML('beforeend',`<span id="restDoneBadge">· ${lesson.name}已完成</span>`)
     byId('paused').querySelector('button').innerHTML=`${icon('play')}继续休息`
     target.style.removeProperty('--accent')
     target.className='message resting'
@@ -1189,7 +1391,10 @@ function prepareScene(scene) {
       <h1>自由休息</h1><div id="restClock" role="timer" aria-label="剩余休息时间"></div>
       <p>慢下来，享受这段间奏</p>`
     app.insertAdjacentHTML('afterbegin',valley)
-    app.querySelector('footer').innerHTML=`<div class="actions"><button data-act="skip">${icon('skip')}提前结束休息</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p><kbd>空格</kbd> <span id="keyPause">暂停</span>　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>Esc</kbd> 退出</p>`
+    if (!byId('sceneryPlaque')) {
+      app.insertAdjacentHTML('beforeend',`<aside class="rest-plaque" id="sceneryPlaque" data-verified="false" hidden aria-label="壁纸信息"><h2 class="rest-place" id="sceneryTitle"></h2><div class="rest-region"><svg class="rest-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sceneryRegionText"></span></div><p class="rest-intro" id="sceneryIntro"></p><div class="rest-credit" id="sceneryCredit"></div></aside>`)
+    }
+    app.querySelector('footer').innerHTML=`<div class="actions"><button data-act="skip">${icon('skip')}提前结束休息</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p><kbd>空格</kbd> <span id="keyPause">暂停</span>　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>→</kbd> 换图　<kbd>Esc</kbd> 退出</p>`
     app.querySelector('footer .actions').insertAdjacentHTML('beforeend',button('scenery','scenery','换一张风景'))
   } else if (kind==='eye') {
     target.className='message horizon'
@@ -1336,6 +1541,9 @@ function finish(result) {
   modal.close()
   document.body.className=''
   delete app.dataset.kind
+  delete app.dataset.topTone
+  app.style.removeProperty('--r-tr-scrim')
+  app.style.removeProperty('--r-bl-scrim')
   const resume=result==='skip' && !completed && previous>prefs.notice*1000
   if (result==='later') scheduleFocus(prefs.snooze*60000,focusedTime(previous))
   else if (resume) deadline=timerNow()+previous
@@ -1396,14 +1604,25 @@ function act(action,control) {
   else if (Object.hasOwn(lessons,action)) start(action)
   else if (action==='reminders') reminders()
   else if (action==='addReminder') addReminderRow()
+  else if (action==='quickReminder') {
+    addReminderRow({text:control.dataset.qtext,minutes:Number(control.dataset.qmin) || 40,enabled:true,due:timerNow()+(Number(control.dataset.qmin) || 40)*60000})
+    const last=byId('reminderRows')?.lastElementChild
+    if (last) playGlyphContainer(last.querySelector('.reminderGlyph'),resolveReminderIcon(control.dataset.qtext),'hover')
+  }
   else if (action==='removeReminder') {
     control.closest('.reminderRow').remove()
     modal.querySelector('.addReminder').hidden=false
+    syncReminderPresets()
     byId('about').textContent=''
   }
   else if (action==='previewReminder') {
-    const item=readReminder(control.closest('.reminderRow'))
-    if (item) showReminder(item.text,item.minutes,true)
+    const row=control.closest('.reminderRow')
+    const item=readReminder(row)
+    if (item) {
+      const iconKind=resolveReminderIcon(item.text)
+      playGlyphContainer(row.querySelector('.reminderGlyph'),iconKind,'toast')
+      showReminder(item.text,item.minutes,true,iconKind)
+    }
   }
   else if (action==='saveReminders') saveReminders()
   else if (action==='settings') settings()
@@ -1492,7 +1711,7 @@ document.addEventListener('keydown',event=>{
     if (!modal.open && event.key==='Escape') send('closePanel')
     return
   }
-  const action={Escape:'skip',Space:'pause',KeyM:'sound',KeyN:'swap',KeyP:bridge?'windowMode':null}[event.code]
+  const action={Escape:'skip',Space:'pause',KeyM:'sound',KeyN:'swap',KeyP:bridge?'windowMode':null,ArrowRight:session.scene==='rest'?'scenery':null}[event.code]
   if (action) {event.preventDefault();act(action)}
 })
 if (!storageIssue) save()

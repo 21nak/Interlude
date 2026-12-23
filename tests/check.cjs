@@ -1038,6 +1038,146 @@ scenario('Windows 托盘接口使用 WebView2，提醒和开机自启发往本�
   await click('help')
   assert.match(await page.locator('dialog').innerText(),/托盘图标/)
 })
+scenario('全部 50 张壁纸按稳定键离线提供简介，核实与无地点降级正确，切图与明暗护字同步',async({page,inspect,click,seek})=>{
+  const audit=await inspect(()=>{
+    const meta=globalThis.SCENERY_META || {}
+    const keys=Object.values(landscapeGroups).flat()
+    const missing=keys.filter(k=>!meta[k] || !meta[k].title || !meta[k].intro)
+    const badCopy=keys.filter(k=>/未知|暂无位置|N\/A|undefined/i.test(`${meta[k]?.title}${meta[k]?.region}${meta[k]?.intro}`))
+    const verified=keys.filter(k=>meta[k]?.locationVerified).length
+    const sceneOnly=keys.filter(k=>meta[k] && !meta[k].locationVerified).length
+    return {total:keys.length,missing,badCopy,verified,sceneOnly}
+  })
+  assert.deepEqual(audit,{total:50,missing:[],badCopy:[],verified:17,sceneOnly:33})
+
+  await page.setViewportSize({width:1440,height:900})
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await inspect(()=>{
+    window.seq=['scenery/afternoon-01.webp','scenery/afternoon-08.webp','scenery/morning-01.webp']
+    nextLandscape=()=>window.seq.shift() || 'scenery/night-12.webp'
+    prefs.sound=false
+    start('eye')
+  })
+  await seek(30)
+  await page.waitForSelector('img[src="scenery/afternoon-01.webp"]')
+  const verifiedState=await inspect(()=>{
+    const clockBox=byId('restClock').getBoundingClientRect()
+    const plaqueBox=byId('sceneryPlaque').getBoundingClientRect()
+    const dockBox=app.querySelector('footer').getBoundingClientRect()
+    return {
+      title:byId('sceneryTitle').textContent,
+      region:byId('sceneryRegionText').textContent,
+      intro:byId('sceneryIntro').textContent,
+      verified:byId('sceneryPlaque').dataset.verified,
+      topTone:app.dataset.topTone,
+      clockTopRight:clockBox.left>innerWidth*0.5 && clockBox.top<innerHeight*0.35,
+      plaqueBottomLeft:plaqueBox.left<innerWidth*0.25 && plaqueBox.bottom>innerHeight*0.7,
+      noOverlap:plaqueBox.right<dockBox.left
+    }
+  })
+  assert.equal(verifiedState.title,'布莱埃斯湖')
+  assert.equal(verifiedState.region,'意大利南蒂罗尔')
+  assert.ok(verifiedState.intro.length>=12)
+  assert.equal(verifiedState.verified,'true')
+  assert.equal(verifiedState.clockTopRight,true)
+  assert.equal(verifiedState.plaqueBottomLeft,true)
+  assert.equal(verifiedState.noOverlap,true)
+
+  // ArrowRight switches wallpaper to bright-sky photo (Kythira) -> topTone flips to bright
+  await page.keyboard.press('ArrowRight')
+  await page.waitForSelector('img[src="scenery/afternoon-08.webp"]')
+  assert.deepEqual(await inspect(()=>[byId('sceneryTitle').textContent,app.dataset.topTone]),['基西拉岛','bright'])
+
+  // Button click switches to unverified scene-only photo (morning-01) -> no guessed place, no pin
+  await click('scenery')
+  await page.waitForSelector('img[src="scenery/morning-01.webp"]')
+  assert.deepEqual(await inspect(()=>[
+    byId('sceneryTitle').textContent,
+    byId('sceneryRegionText').textContent,
+    byId('sceneryPlaque').dataset.verified,
+    getComputedStyle(app.querySelector('.rest-pin')).display
+  ]),['晨雾山脊','清晨风景','false','none'])
+
+  // Narrow viewport 420x780: plaque and footer stack cleanly without overlap
+  await page.setViewportSize({width:420,height:780})
+  const narrowClean=await inspect(()=>{
+    const p=byId('sceneryPlaque').getBoundingClientRect()
+    const f=app.querySelector('footer').getBoundingClientRect()
+    return p.bottom<=f.top+1 && p.left>=0 && p.right<=innerWidth && f.right<=innerWidth
+  })
+  assert.equal(narrowClean,true)
+  await click('skip')
+})
+scenario('V8 快提醒液态玻璃、水滴与站立真实形态变化、设置行悬停同步与减弱动态',async({page,inspect,click})=>{
+  await page.setViewportSize({width:960,height:640})
+  await click('reminders')
+  // Default drink row resolves to water glyph; quick-add stand & eye rows
+  assert.equal(await inspect(()=>byId('reminderRows').children[0].querySelector('.reminderGlyph').dataset.kind),'water')
+  await page.locator('[data-act=quickReminder][data-qtext="站一下"]').click()
+  await page.locator('[data-act=quickReminder][data-qtext="放松眼睛"]').click()
+  assert.deepEqual(await inspect(()=>[...byId('reminderRows').children].map(r=>r.querySelector('.reminderGlyph').dataset.kind)),['water','stand','eye'])
+
+  // Hovering water row animates its internal liquid path without opening banner
+  await inspect(()=>{
+    const row=byId('reminderRows').children[0]
+    row.dispatchEvent(new PointerEvent('pointerenter'))
+  })
+  await page.waitForTimeout(260)
+  const hoverW1=await inspect(()=>byId('reminderRows').children[0].querySelector('.g-fill').getAttribute('d'))
+  await page.waitForTimeout(420)
+  const hoverW2=await inspect(()=>byId('reminderRows').children[0].querySelector('.g-fill').getAttribute('d'))
+  assert.notEqual(hoverW1,hoverW2)
+  assert.equal(await inspect(()=>byId('reminderBanner').matches(':popover-open')),false)
+
+  // Preview stand reminder -> verifies real joint kinematics (crouch -> arms overhead) inside detached-orb liquid glass banner
+  await page.locator('[data-act=previewReminder]').nth(1).click()
+  assert.equal(await inspect(()=>byId('reminderBanner').matches(':popover-open')),true)
+  assert.equal(await inspect(()=>byId('rbGlyph').querySelector('svg').dataset.gkind),'stand')
+  const crouch=await inspect(()=>({
+    head:Number(byId('rbGlyph').querySelector('.g-head').getAttribute('cy')),
+    leg:byId('rbGlyph').querySelector('.g-legL').getAttribute('d'),
+    arm:byId('rbGlyph').querySelector('.g-armR').getAttribute('d'),
+    orb:!!byId('reminderBanner').querySelector('.rb-check')
+  }))
+  assert.equal(crouch.orb,true)
+  assert.ok(crouch.head>10.5,`expected crouched head >10.5, got ${crouch.head}`)
+  await page.waitForTimeout(1550)
+  const stretch=await inspect(()=>({
+    head:Number(byId('rbGlyph').querySelector('.g-head').getAttribute('cy')),
+    arm:byId('rbGlyph').querySelector('.g-armR').getAttribute('d')
+  }))
+  assert.ok(stretch.head<6.5,`expected raised head <6.5, got ${stretch.head}`)
+  assert.notEqual(crouch.arm,stretch.arm)
+
+  // Reduced motion renders settled static icon pose immediately
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.locator('[data-act=previewReminder]').nth(0).click()
+  await page.waitForTimeout(600)
+  assert.match(await inspect(()=>byId('rbGlyph').querySelector('.g-fill').getAttribute('d')),/^M4 13\.00/)
+  await page.locator('#reminderBanner button').click()
+  await click('close')
+})
+scenario('Windows 副屏 backdrop.html 切图同步壁纸地名简介与明暗文字自适应',async({page,inspect})=>{
+  await page.setViewportSize({width:1280,height:720})
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.addInitScript(()=>{
+    window.chrome ??= {}
+    window.chrome.webview=new EventTarget()
+    window.sync=data=>chrome.webview.dispatchEvent(new MessageEvent('message',{data}))
+  })
+  await page.goto(pathToFileURL(path.resolve(__dirname,'../src/web/backdrop.html')).href)
+  await inspect(()=>sync({photo:'scenery/afternoon-01.webp',counter:'04:12'}))
+  await page.waitForSelector('img[src="scenery/afternoon-01.webp"]')
+  assert.deepEqual(await inspect(()=>[
+    document.getElementById('place').textContent,
+    document.getElementById('region').textContent,
+    document.getElementById('intro').textContent.length>10,
+    document.body.dataset.topTone
+  ]),['布莱埃斯湖','意大利南蒂罗尔',true,'dark'])
+  await inspect(()=>sync({photo:'scenery/afternoon-08.webp',counter:'04:10'}))
+  await page.waitForSelector('img[src="scenery/afternoon-08.webp"]')
+  assert.deepEqual(await inspect(()=>[document.getElementById('place').textContent,document.body.dataset.topTone]),['基西拉岛','bright'])
+})
 async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
   const entry=pathToFileURL(process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname,'../src/web/index.html')).href
