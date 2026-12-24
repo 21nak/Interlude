@@ -52,7 +52,6 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var hideInScreenCapture = true
     private var flowProtect = true
     private var flowState = FlowProtectionState()
-    private var cursorCountdownEnabled = true
     private var globalHotkeysEnabled = true
     private var soundPack: SoundPack = .bowl
     private var menuIconState: MenuIconState = .focus
@@ -64,15 +63,20 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var resumeAt: Double = 0
     private var reminderAt: Double = 0
     private var reminderExpiry = Date.distantPast
+    private var reminderTotalDuration: TimeInterval = 12.0
     private var reminderHovered = false
-    private let reminder = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 78), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
-    private let reminderHost = ReminderHostView(frame: NSRect(x: 0, y: 0, width: 320, height: 78))
-    private let reminderPill = ReminderGlassSurface(frame: NSRect(x: 10, y: 10, width: 248, height: 58))
+    private var reminderDismissing = false
+    private var reminderAnimGen = 0
+    private var noticeDismissing = false
+    private var noticeAnimGen = 0
+    private let reminder = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 86), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    private let reminderHost = ReminderHostView(frame: NSRect(x: 0, y: 0, width: 340, height: 86))
+    private let reminderPill = ReminderGlassSurface(frame: NSRect(x: 12, y: 12, width: 256, height: 62))
+    private let reminderIconWell = ReminderIconWell(frame: NSRect(x: 13, y: 13, width: 36, height: 36))
     private let reminderTitle = NSTextField(wrappingLabelWithString: "")
     private let reminderDetail = NSTextField(labelWithString: "")
-    private let reminderPulse = ReminderPulse(frame: NSRect(x: 16, y: 15, width: 28, height: 28))
-    private let reminderDismiss = ReminderCheckOrb(frame: NSRect(x: 266, y: 17, width: 44, height: 44))
-    private let cursorPill = CursorCountdownController()
+    private let reminderPulse = ReminderPulse(frame: NSRect(x: 17, y: 17, width: 28, height: 28))
+    private let reminderDismiss = ReminderCheckOrb(frame: NSRect(x: 276, y: 20, width: 46, height: 46))
     private let returnToast = ReturnToastController()
     private let hotkeys = GlobalHotkeys()
     private let soundSynth = SoundSynthesizer()
@@ -259,7 +263,6 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
 
     func applicationWillTerminate(_ notification: Notification) {
         hotkeys.unregisterAll()
-        cursorPill.hide()
     }
 
     private func applyScreenCaptureStealth() {
@@ -267,7 +270,6 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         toast.sharingType = mode
         reminder.sharingType = mode
         returnToast.setHideInScreenCapture(hideInScreenCapture)
-        cursorPill.setHideInScreenCapture(hideInScreenCapture)
     }
 
     private func handleGlobalHotkey(_ action: GlobalHotkeys.Action) {
@@ -504,31 +506,95 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         player.evaluateJavaScript("ignoreActivity()")
     }
     @objc private func hold() { player.evaluateJavaScript("act('hold')") }
-    private func hideNotice() {
+    private func hideNotice(animated: Bool = false, feedback: NoticeCommitFeedback? = nil) {
         noticeCard.dial.stop()
-        toast.orderOut(nil)
-        toast.alphaValue = 1
-        cursorPill.hide()
+        guard toast.isVisible else {
+            noticeDismissing = false
+            toast.ignoresMouseEvents = false
+            noticeCard.resetCommitState()
+            return
+        }
+        noticeAnimGen &+= 1
+        let gen = noticeAnimGen
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if !animated || verifying {
+            noticeDismissing = false
+            toast.ignoresMouseEvents = false
+            noticeCard.resetCommitState()
+            toast.orderOut(nil)
+            toast.alphaValue = 1
+            return
+        }
+
+        noticeDismissing = true
+        toast.ignoresMouseEvents = true
+        if let feedback {
+            noticeCard.applyCommitFeedback(feedback, animated: !reduced)
+        }
+
+        let startNow = {
+            if case .startNow = feedback { return true }
+            return false
+        }()
+        let holdDelay: TimeInterval = feedback == nil ? 0 : (startNow ? 0.04 : (reduced ? 0.14 : 0.21))
+        let exitDuration: TimeInterval = reduced ? 0.16 : (startNow ? 0.18 : 0.22)
+
+        let performExit = { [weak self] in
+            guard let self, self.noticeAnimGen == gen else { return }
+            let origin = self.toast.frame.origin
+            if !reduced {
+                GlassMotion.animateTransform(
+                    on: self.noticeCard,
+                    scale: startNow ? 1.02 : 0.96,
+                    duration: exitDuration,
+                    timing: GlassMotion.easeDismiss
+                )
+            }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = exitDuration
+                context.timingFunction = GlassMotion.easeDismiss
+                self.toast.animator().alphaValue = 0
+                if !reduced && !startNow {
+                    self.toast.animator().setFrameOrigin(NSPoint(x: origin.x, y: origin.y + 10))
+                }
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.noticeAnimGen == gen else { return }
+                    self.noticeDismissing = false
+                    self.toast.ignoresMouseEvents = false
+                    self.noticeCard.resetCommitState()
+                    self.toast.orderOut(nil)
+                    self.toast.alphaValue = 1
+                }
+            })
+        }
+
+        if holdDelay > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: performExit)
+        } else {
+            performExit()
+        }
     }
 
     private func declineNotice(minutes: Int) {
-        guard !locked, deadline > 0, pauseReason == .none, !mirroring, !outside else { return }
+        guard !locked, !noticeDismissing, deadline > 0, pauseReason == .none, !mirroring, !outside else { return }
         flowState.reset()
-        hideNotice()
+        hideNotice(animated: true, feedback: .snooze(minutes))
         player.evaluateJavaScript("declineNotice(\(Int(deadline)),\(minutes))")
     }
 
     private func skipNotice() {
-        guard !locked, deadline > 0, nextFocus == 0, pauseReason == .none, !mirroring, !outside else { return }
+        guard !locked, !noticeDismissing, deadline > 0, nextFocus == 0, pauseReason == .none, !mirroring, !outside else { return }
         flowState.reset()
-        hideNotice()
+        hideNotice(animated: true, feedback: .skip)
         player.evaluateJavaScript("skipNotice(\(Int(deadline)))")
     }
 
     private func startNoticeBreak() {
-        guard !locked, deadline > 0, pauseReason == .none, !mirroring, !outside else { return }
+        guard !locked, !noticeDismissing, deadline > 0, pauseReason == .none, !mirroring, !outside else { return }
         flowState.reset()
-        hideNotice()
+        hideNotice(animated: true, feedback: .startNow)
         player.evaluateJavaScript("startNoticeBreak(\(Int(deadline)))")
     }
     @objc private func skip() {
@@ -622,8 +688,10 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         reminder.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         reminderHost.wantsLayer = true
         reminderHost.onHoverChanged = { [weak self] inside in
-            guard let self else { return }
+            guard let self, !self.reminderDismissing else { return }
             self.reminderHovered = inside
+            self.reminderPill.updateAppearanceColors(highlighted: inside)
+            self.reminderIconWell.update(highlighted: inside)
             if !inside && self.reminder.isVisible {
                 self.reminderExpiry = max(self.reminderExpiry, Date().addingTimeInterval(2.0))
             }
@@ -632,6 +700,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         reminder.contentView = reminderHost
 
         reminderHost.addSubview(reminderPill)
+        reminderPill.addSubview(reminderIconWell)
         reminderPill.addSubview(reminderPulse)
 
         reminderTitle.font = .systemFont(ofSize: 15, weight: .medium)
@@ -643,45 +712,168 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         reminderPill.addSubview(reminderDetail)
 
         reminderDismiss.target = self
-        reminderDismiss.action = #selector(dismissReminder)
+        reminderDismiss.action = #selector(confirmReminder)
         reminderHost.addSubview(reminderDismiss)
         reminder.hasShadow = true
         updateReminderInk()
     }
 
-    private func updateReminderInk() {
-        let dark = reminderHost.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    private func updateReminderInk(dark explicitDark: Bool? = nil) {
+        let dark = explicitDark ?? (reminderHost.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
         if dark {
             reminderTitle.textColor = NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.96)
-            reminderDetail.textColor = NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.58)
+            reminderDetail.textColor = NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.62)
         } else {
             reminderTitle.textColor = NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.94)
-            reminderDetail.textColor = NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.56)
+            reminderDetail.textColor = NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.58)
         }
-        reminderPill.updateAppearanceColors()
-        reminderDismiss.updateInk()
+        reminderPill.updateAppearanceColors(highlighted: reminderHovered, dark: dark)
+        reminderIconWell.update(dark: dark, highlighted: reminderHovered)
+        reminderDismiss.updateInk(dark: dark)
+        reminderPulse.forcedDark = explicitDark
         reminderPulse.needsDisplay = true
+    }
+
+    @objc private func confirmReminder() {
+        guard !reminderDismissing else { return }
+        reminderHovered = false
+        reminderPulse.stop()
+        soundSynth.stop()
+        if verifying || !reminder.isVisible {
+            dismissReminder()
+            return
+        }
+        reminderDismissing = true
+        reminder.ignoresMouseEvents = true
+        reminderAnimGen &+= 1
+        let gen = reminderAnimGen
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        // Apple Design confirm-commit beat: orb polarity flip + spring pop + concentric ring + pill acknowledge
+        reminderDismiss.triggerConfirmFeedback()
+        reminderDetail.stringValue = "已收到"
+        reminderPill.setProgress(1.0, animated: !reduced)
+        if !reduced {
+            GlassMotion.animateTransform(on: reminderPill, scale: 0.985, duration: 0.14, timing: GlassMotion.easeOut)
+        }
+
+        let holdDelay: TimeInterval = reduced ? 0.12 : 0.17
+        let exitDuration: TimeInterval = reduced ? 0.16 : 0.22
+        DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay) { [weak self] in
+            guard let self, self.reminderAnimGen == gen else { return }
+            self.glideOutReminder(gen: gen, duration: exitDuration, reduced: reduced)
+        }
     }
 
     @objc private func dismissReminder() {
         reminderHovered = false
         reminderPulse.stop()
         soundSynth.stop()
-        if !verifying && reminder.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.24
-                reminder.animator().alphaValue = 0
-            }, completionHandler: { [weak self] in
-                Task { @MainActor in
-                    guard let self, self.reminder.alphaValue < 0.05 else { return }
-                    self.reminder.orderOut(nil)
-                    self.reminder.alphaValue = 1
-                }
-            })
-        } else {
+        guard reminder.isVisible else {
+            reminderDismissing = false
+            reminder.ignoresMouseEvents = false
+            reminderDismiss.resetState()
+            return
+        }
+        reminderAnimGen &+= 1
+        let gen = reminderAnimGen
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if verifying {
+            reminderDismissing = false
+            reminder.ignoresMouseEvents = false
+            reminderDismiss.resetState()
+            GlassMotion.resetTransform(on: reminderPill)
+            GlassMotion.resetTransform(on: reminderHost)
             reminder.orderOut(nil)
             reminder.alphaValue = 1
+            return
         }
+        reminderDismissing = true
+        reminder.ignoresMouseEvents = true
+        glideOutReminder(gen: gen, duration: reduced ? 0.16 : 0.26, reduced: reduced)
+    }
+
+    private func glideOutReminder(gen: Int, duration: TimeInterval, reduced: Bool) {
+        let origin = reminder.frame.origin
+        if !reduced {
+            GlassMotion.animateTransform(on: reminderHost, scale: 0.96, duration: duration, timing: GlassMotion.easeDismiss)
+        }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = GlassMotion.easeDismiss
+            reminder.animator().alphaValue = 0
+            if !reduced {
+                reminder.animator().setFrameOrigin(NSPoint(x: origin.x, y: origin.y + 10))
+            }
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.reminderAnimGen == gen else { return }
+                self.reminderDismissing = false
+                self.reminder.ignoresMouseEvents = false
+                self.reminderDismiss.resetState()
+                GlassMotion.resetTransform(on: self.reminderPill)
+                GlassMotion.resetTransform(on: self.reminderHost)
+                self.reminder.orderOut(nil)
+                self.reminder.alphaValue = 1
+            }
+        })
+    }
+
+    private func layoutReminderBanner(text: String, detail: String, kind: ReminderGlyphKind, dark: Bool? = nil) {
+        reminderTitle.stringValue = text
+        reminderDetail.stringValue = detail
+        reminderTitle.preferredMaxLayoutWidth = 204
+        let titleSize = reminderTitle.fittingSize
+        let titleHeight = min(42, ceil(titleSize.height))
+        let detailHeight: CGFloat = 16
+        let detailWidth = ceil(reminderDetail.fittingSize.width)
+        let textWidth = max(min(204, ceil(titleSize.width)), detailWidth)
+        let pillWidth = max(226, min(296, 64 + textWidth + 22))
+        let contentHeight = titleHeight + 3 + detailHeight
+        let pillHeight = max(62, contentHeight + 24)
+        let pad: CGFloat = 12
+        let orbSize: CGFloat = 46
+        let gap: CGFloat = 8
+        let totalWidth = pad * 2 + pillWidth + gap + orbSize
+        let totalHeight = pad * 2 + pillHeight
+
+        reminder.setContentSize(NSSize(width: totalWidth, height: totalHeight))
+        reminderHost.frame = NSRect(x: 0, y: 0, width: totalWidth, height: totalHeight)
+        reminderPill.frame = NSRect(x: pad, y: pad, width: pillWidth, height: pillHeight)
+        reminderPill.cornerRadiusValue = min(31, pillHeight / 2)
+        let wellSize: CGFloat = 36
+        reminderIconWell.frame = NSRect(x: 14, y: round((pillHeight - wellSize) / 2), width: wellSize, height: wellSize)
+        reminderPulse.frame = NSRect(x: 18, y: round((pillHeight - 28) / 2), width: 28, height: 28)
+        let textBottom = round((pillHeight - contentHeight) / 2) + 1
+        let textX: CGFloat = 62
+        let availTextW = pillWidth - textX - 18
+        reminderDetail.frame = NSRect(x: textX, y: textBottom, width: availTextW, height: detailHeight)
+        reminderTitle.frame = NSRect(x: textX, y: textBottom + detailHeight + 3, width: availTextW, height: titleHeight)
+        reminderDismiss.frame = NSRect(x: pad + pillWidth + gap, y: pad + round((pillHeight - orbSize) / 2), width: orbSize, height: orbSize)
+        updateReminderInk(dark: dark)
+        reminderHost.layoutSubtreeIfNeeded()
+    }
+
+    private func renderReminderForCapture(text: String, minutes: Int, kind: ReminderGlyphKind, dark: Bool, confirmed: Bool) -> NSBitmapImageRep? {
+        reminderHost.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        reminderHovered = false
+        reminderDismiss.resetState()
+        GlassMotion.resetTransform(on: reminderPill)
+        GlassMotion.resetTransform(on: reminderHost)
+        layoutReminderBanner(text: text, detail: confirmed ? "已收到" : "每 \(minutes) 分钟", kind: kind, dark: dark)
+        reminderPulse.start(kind: kind, reducedMotion: true)
+        reminderPulse.forcedDark = dark
+        reminderPill.setProgress(confirmed ? 1.0 : 0.72, animated: false)
+        if confirmed {
+            reminderDismiss.triggerConfirmFeedback(dark: dark)
+        }
+        reminderHost.layoutSubtreeIfNeeded()
+        guard let bmp = reminderHost.bitmapImageRepForCachingDisplay(in: reminderHost.bounds) else { return nil }
+        reminderHost.cacheDisplay(in: reminderHost.bounds, to: bmp)
+        reminderDismiss.resetState()
+        reminderPulse.forcedDark = nil
+        reminderHost.appearance = nil
+        return bmp
     }
 
     private func showReminder(_ data: [String: Any]) {
@@ -692,53 +884,49 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         let displayText = String(text.prefix(24))
         let kind = ReminderGlyphKind.resolve(kind: data["icon"] as? String, text: displayText)
 
+        reminderAnimGen &+= 1
+        let gen = reminderAnimGen
+        reminderDismissing = false
         reminderHovered = false
-        reminderTitle.stringValue = displayText
-        reminderDetail.stringValue = "\(preview ? "预览 · " : "")每 \(minutes) 分钟"
-        reminderTitle.preferredMaxLayoutWidth = 200
-        let titleSize = reminderTitle.fittingSize
-        let titleHeight = min(42, ceil(titleSize.height))
-        let detailHeight: CGFloat = 16
-        let detailWidth = ceil(reminderDetail.fittingSize.width)
-        let textWidth = max(min(200, ceil(titleSize.width)), detailWidth)
-        let pillWidth = max(214, min(286, 56 + textWidth + 22))
-        let contentHeight = titleHeight + 2 + detailHeight
-        let pillHeight = max(58, contentHeight + 22)
-        let pad: CGFloat = 10
-        let orbSize: CGFloat = 44
-        let gap: CGFloat = 8
-        let totalWidth = pad * 2 + pillWidth + gap + orbSize
-        let totalHeight = pad * 2 + pillHeight
+        reminder.ignoresMouseEvents = false
+        reminderDismiss.resetState()
+        GlassMotion.resetTransform(on: reminderPill)
+        GlassMotion.resetTransform(on: reminderHost)
 
-        reminder.setContentSize(NSSize(width: totalWidth, height: totalHeight))
-        reminderHost.frame = NSRect(x: 0, y: 0, width: totalWidth, height: totalHeight)
-        reminderPill.frame = NSRect(x: pad, y: pad, width: pillWidth, height: pillHeight)
-        reminderPill.cornerRadiusValue = min(29, pillHeight / 2)
-        reminderPulse.frame = NSRect(x: 16, y: round((pillHeight - 28) / 2), width: 28, height: 28)
-        let textBottom = round((pillHeight - contentHeight) / 2)
-        let textX: CGFloat = 56
-        let availTextW = pillWidth - textX - 18
-        reminderDetail.frame = NSRect(x: textX, y: textBottom, width: availTextW, height: detailHeight)
-        reminderTitle.frame = NSRect(x: textX, y: textBottom + detailHeight + 2, width: availTextW, height: titleHeight)
-        reminderDismiss.frame = NSRect(x: pad + pillWidth + gap, y: pad + round((pillHeight - orbSize) / 2), width: orbSize, height: orbSize)
-        updateReminderInk()
+        layoutReminderBanner(text: displayText, detail: "\(preview ? "预览 · " : "")每 \(minutes) 分钟", kind: kind)
         positionBanner(reminder, in: frame)
-        reminderExpiry = Date().addingTimeInterval(preview ? 4 : 12)
+        reminderTotalDuration = preview ? 4 : 12
+        reminderExpiry = Date().addingTimeInterval(reminderTotalDuration)
+        reminderPill.setProgress(1.0, animated: false)
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !verifying {
             if reduced {
                 reminder.alphaValue = 1
+                reminderDismiss.alphaValue = 1
                 reminder.orderFrontRegardless()
             } else {
                 let targetFrame = reminder.frame
-                reminder.setFrameOrigin(NSPoint(x: targetFrame.origin.x, y: targetFrame.origin.y + 8))
+                reminder.setFrameOrigin(NSPoint(x: targetFrame.origin.x, y: targetFrame.origin.y + 10))
                 reminder.alphaValue = 0
+                reminderDismiss.alphaValue = 0
+                GlassMotion.animateTransform(on: reminderPill, scale: 0.94, duration: 0)
+                GlassMotion.animateTransform(on: reminderDismiss, scale: 0.86, tx: -6, duration: 0)
                 reminder.orderFrontRegardless()
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.34
-                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    context.duration = 0.32
+                    context.timingFunction = GlassMotion.easeOut
                     reminder.animator().alphaValue = 1
                     reminder.animator().setFrameOrigin(targetFrame.origin)
+                }
+                GlassMotion.animateTransform(on: reminderPill, scale: 1.0, duration: 0.32, timing: GlassMotion.easeOut)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
+                    guard let self, self.reminderAnimGen == gen, !self.reminderDismissing else { return }
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.26
+                        ctx.timingFunction = GlassMotion.easeOut
+                        self.reminderDismiss.animator().alphaValue = 1
+                    }
+                    GlassMotion.animateTransform(on: self.reminderDismiss, scale: 1.0, tx: 0, duration: 0.28, timing: GlassMotion.easeOut)
                 }
             }
         }
@@ -769,7 +957,14 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
 
     @objc private func update() {
         if sleeping { return }
-        if reminder.isVisible && !reminderHovered && Date() >= reminderExpiry { dismissReminder() }
+        if reminder.isVisible && !reminderDismissing && !reminderHovered {
+            let left = reminderExpiry.timeIntervalSinceNow
+            if left <= 0 {
+                dismissReminder()
+            } else {
+                reminderPill.setProgress(CGFloat(left / max(1, reminderTotalDuration)), animated: true)
+            }
+        }
         returnToast.tickExpiry()
         if !verifying && started {
             guard let sample = meetingMonitor.sampleActivity(detectRecording: detectScreenRecording, detectMeetings: detectMeetings, detectCamera: detectCamera, detectVideo: detectVideo) else { return }
@@ -833,16 +1028,19 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         if deadline > 0 && seconds == 0 && nextFocus == 0 && flowProtect && !verifying {
             if flowState.shouldDefer(flow: FlowSnapshot.current(), now: ProcessInfo.processInfo.systemUptime) {
                 if let frame = screen?.visibleFrame {
-                    let wasVisible = toast.isVisible
+                    let wasVisible = toast.isVisible && !noticeDismissing
+                    if noticeDismissing {
+                        noticeAnimGen &+= 1
+                        noticeDismissing = false
+                        toast.ignoresMouseEvents = false
+                        noticeCard.resetCommitState()
+                    }
                     noticeCard.configure(seconds: 0, total: noticeSeconds, lesson: noticeLesson, breakMinutes: noticeBreakMinutes, nextFocus: 0, snooze: noticeSnooze, animated: wasVisible, flowWaiting: true)
                     if !wasVisible {
                         noticeCard.updateColors()
                         positionBanner(toast, in: frame)
                         toast.alphaValue = 1
                         toast.orderFrontRegardless()
-                    }
-                    if cursorCountdownEnabled {
-                        cursorPill.update(seconds: 0, total: noticeSeconds, lesson: noticeLesson, flowWaiting: true, verifying: false)
                     }
                 }
                 updateMenuIcon(.notice)
@@ -852,7 +1050,13 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
 
         if seconds > 0 && seconds <= noticeSeconds, let frame = screen?.visibleFrame {
             flowState.reset()
-            let wasVisible = toast.isVisible
+            let wasVisible = toast.isVisible && !noticeDismissing
+            if noticeDismissing {
+                noticeAnimGen &+= 1
+                noticeDismissing = false
+                toast.ignoresMouseEvents = false
+                noticeCard.resetCommitState()
+            }
             noticeCard.configure(
                 seconds: seconds,
                 total: noticeSeconds,
@@ -866,6 +1070,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             if !wasVisible && !verifying {
                 if reminder.isVisible { dismissReminder() }
                 if returnToast.isVisible { returnToast.dismiss() }
+                noticeCard.resetCommitState()
                 noticeCard.updateColors()
                 positionBanner(toast, in: frame)
                 let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -874,26 +1079,23 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                     toast.orderFrontRegardless()
                 } else {
                     let targetFrame = toast.frame
-                    toast.setFrameOrigin(NSPoint(x: targetFrame.origin.x, y: targetFrame.origin.y + 8))
+                    toast.setFrameOrigin(NSPoint(x: targetFrame.origin.x, y: targetFrame.origin.y + 10))
                     toast.alphaValue = 0
+                    GlassMotion.animateTransform(on: noticeCard, scale: 0.95, duration: 0)
                     toast.orderFrontRegardless()
                     NSAnimationContext.runAnimationGroup { context in
-                        context.duration = 0.28
-                        context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                        context.duration = 0.30
+                        context.timingFunction = GlassMotion.easeOut
                         toast.animator().alphaValue = 1
                         toast.animator().setFrameOrigin(targetFrame.origin)
                     }
+                    GlassMotion.animateTransform(on: noticeCard, scale: 1.0, duration: 0.30, timing: GlassMotion.easeOut)
                 }
-            }
-            if cursorCountdownEnabled && nextFocus == 0 && seconds <= min(5, noticeSeconds) {
-                cursorPill.update(seconds: seconds, total: noticeSeconds, lesson: noticeLesson, flowWaiting: false, verifying: verifying)
-            } else {
-                cursorPill.hide()
             }
             updateMenuIcon(.notice)
         } else {
             flowState.reset()
-            hideNotice()
+            if !noticeDismissing { hideNotice() }
             updateMenuIcon(manualHold || deadline == 0 ? .paused : .focus)
         }
         let reminderDue = reminderAt > 0 && Date().timeIntervalSince1970 * 1000 >= reminderAt && (deadline == 0 || seconds > noticeSeconds + 12)
@@ -1199,8 +1401,6 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 applyScreenCaptureStealth()
             }
             flowProtect = data["flowProtect"] as? Bool ?? true
-            cursorCountdownEnabled = data["cursorCountdown"] as? Bool ?? true
-            if !cursorCountdownEnabled { cursorPill.hide() }
             let hk = data["globalHotkeys"] as? Bool ?? true
             if hk != globalHotkeysEnabled {
                 globalHotkeysEnabled = hk
@@ -1897,11 +2097,9 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     }
 
     private func verifyP0P1Native(liveSnapshot: VideoEvidenceSnapshot, miraWeTypeOnly: VideoEvidenceSnapshot) {
-        // #2 Stealth: all 4 floating panels MUST default to sharingType == .none
-        precondition(hideInScreenCapture && detectScreenRecording && flowProtect && cursorCountdownEnabled && globalHotkeysEnabled)
-        precondition(toast.sharingType == .none && reminder.sharingType == .none)
-        precondition(returnToast.panel.sharingType == .none && cursorPill.panel.sharingType == .none)
-        precondition(cursorPill.panel.ignoresMouseEvents)
+        // #2 Stealth: all 3 floating popups MUST default to sharingType == .none (cursor-following pill removed per user request)
+        precondition(hideInScreenCapture && detectScreenRecording && flowProtect && globalHotkeysEnabled)
+        precondition(toast.sharingType == .none && reminder.sharingType == .none && returnToast.panel.sharingType == .none)
 
         // #2 Screen recording detector: live host Mira/WeType rejected; OBS/CleanShot idle vs active; QuickTime record vs playback
         precondition(!ScreenRecordingDetector.evaluate(snapshot: miraWeTypeOnly).active)
@@ -1926,14 +2124,20 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         precondition(flow.shouldDefer(flow: FlowSnapshot(typingAge: 10, dragAge: 0.3, mouseButtonsDown: true), now: 200))
         precondition(!flow.shouldDefer(flow: FlowSnapshot(typingAge: 10, dragAge: 0.1, mouseButtonsDown: true), now: 291))
 
-        // #9 Cursor countdown clamping near all 4 screen edges
-        let area = NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let pillSize = NSSize(width: 118, height: 48)
-        for pt in [NSPoint(x: 10, y: 10), NSPoint(x: 1435, y: 895), NSPoint(x: 1430, y: 15), NSPoint(x: 700, y: 450)] {
-            let origin = CursorCountdownController.clampedOrigin(mouse: pt, size: pillSize, visibleFrame: area)
-            precondition(origin.x >= area.minX && origin.x + pillSize.width <= area.maxX)
-            precondition(origin.y >= area.minY && origin.y + pillSize.height <= area.maxY)
-        }
+        // Popup confirm-commit feedback states & centered transform verification
+        let sampleBounds = NSRect(x: 0, y: 0, width: 100, height: 40)
+        let tScale = GlassMotion.centeredTransform(bounds: sampleBounds, scale: 0.96)
+        precondition(abs(tScale.m11 - 0.96) < 0.001 && abs(tScale.m41 - 2.0) < 0.001 && abs(tScale.m42 - 0.8) < 0.001)
+        noticeCard.resetCommitState()
+        noticeCard.applyCommitFeedback(.snooze(5), animated: false)
+        precondition(noticeCard.dial.confirmed && noticeCard.snoozeButtons[1].committed && noticeCard.countdownLabel.stringValue == "已推迟 5 分钟")
+        noticeCard.resetCommitState()
+        precondition(!noticeCard.dial.confirmed && !noticeCard.snoozeButtons[1].committed)
+        reminderDismiss.resetState()
+        reminderDismiss.triggerConfirmFeedback()
+        precondition(reminderDismiss.isConfirmed)
+        reminderDismiss.resetState()
+        precondition(!reminderDismiss.isConfirmed)
 
         // #7 Carbon global hotkeys register + unregister cleanly without crash/permission prompt
         let registered = hotkeys.registerAll()
@@ -1962,6 +2166,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         }
 
         // #4 Smart idle return toast + undo button wiring
+        let area = NSRect(x: 0, y: 0, width: 1440, height: 900)
         var undoFired = false
         let prevUndo = returnToast.onUndo
         returnToast.onUndo = { undoFired = true }
@@ -1971,36 +2176,27 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         precondition(undoFired)
         returnToast.onUndo = prevUndo
 
-        // Optional native screenshot export for P0/P1 visual QA
-        if let dir = ProcessInfo.processInfo.environment["INTERLUDE_P0P1_DIR"] {
+        // Optional native screenshot export for popup visual QA (Taste + Apple Design + Emil)
+        if let dir = ProcessInfo.processInfo.environment["INTERLUDE_POPUP_DIR"] {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             func saveBmp(_ bmp: NSBitmapImageRep?, _ name: String) {
                 guard let png = bmp?.representation(using: .png, properties: [:]) else { return }
                 try? png.write(to: URL(fileURLWithPath: "\(dir)/\(name)"))
             }
-            saveBmp(cursorPill.renderForCapture(seconds: 5, lesson: "远眺放松", flowWaiting: false, dark: true), "cursor-5s-dark.png")
-            saveBmp(cursorPill.renderForCapture(seconds: 5, lesson: "远眺放松", flowWaiting: false, dark: false), "cursor-5s-light.png")
-            saveBmp(cursorPill.renderForCapture(seconds: 0, lesson: "远眺放松", flowWaiting: true, dark: true), "cursor-flow-dark.png")
-            saveBmp(cursorPill.renderForCapture(seconds: 0, lesson: "远眺放松", flowWaiting: true, dark: false), "cursor-flow-light.png")
-            saveBmp(returnToast.renderForCapture(awayMinutes: 8, dark: true), "return-toast-dark.png")
-            saveBmp(returnToast.renderForCapture(awayMinutes: 8, dark: false), "return-toast-light.png")
-            for (dark, suffix) in [(true, "dark"), (false, "light")] {
-                let sz = NSSize(width: 88, height: 72)
-                for st in MenuIconState.allCases {
-                    let bmp = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 176, pixelsHigh: 144, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-                    bmp.size = sz
-                    NSGraphicsContext.saveGraphicsState()
-                    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bmp)
-                    if let ctx = NSGraphicsContext.current?.cgContext {
-                        ctx.scaleBy(x: 4.0, y: 4.0)
-                        MenuIconRenderer.draw(state: st, in: NSRect(x: 0, y: 0, width: 22, height: 18), tint: dark ? .white : NSColor(srgbRed: 20/255, green: 22/255, blue: 26/255, alpha: 1))
-                    }
-                    NSGraphicsContext.restoreGraphicsState()
-                    saveBmp(bmp, "menu-\(st.rawValue)-\(suffix).png")
-                }
-            }
+            saveBmp(noticeCard.renderForCapture(seconds: 12, lesson: "远眺放松", dark: true), "notice-dark.png")
+            saveBmp(noticeCard.renderForCapture(seconds: 12, lesson: "远眺放松", dark: false), "notice-light.png")
+            saveBmp(noticeCard.renderForCapture(seconds: 12, lesson: "远眺放松", dark: true, commitFeedback: .snooze(5)), "notice-confirmed-dark.png")
+            saveBmp(noticeCard.renderForCapture(seconds: 12, lesson: "远眺放松", dark: false, commitFeedback: .snooze(5)), "notice-confirmed-light.png")
+            saveBmp(renderReminderForCapture(text: "喝口水吧", minutes: 40, kind: .water, dark: true, confirmed: false), "reminder-water-dark.png")
+            saveBmp(renderReminderForCapture(text: "喝口水吧", minutes: 40, kind: .water, dark: false, confirmed: false), "reminder-water-light.png")
+            saveBmp(renderReminderForCapture(text: "喝口水吧", minutes: 40, kind: .water, dark: true, confirmed: true), "reminder-confirmed-dark.png")
+            saveBmp(renderReminderForCapture(text: "喝口水吧", minutes: 40, kind: .water, dark: false, confirmed: true), "reminder-confirmed-light.png")
+            saveBmp(returnToast.renderForCapture(awayMinutes: 8, dark: true, confirmed: false), "return-dark.png")
+            saveBmp(returnToast.renderForCapture(awayMinutes: 8, dark: false, confirmed: false), "return-light.png")
+            saveBmp(returnToast.renderForCapture(awayMinutes: 8, dark: true, confirmed: true), "return-confirmed-dark.png")
+            saveBmp(returnToast.renderForCapture(awayMinutes: 8, dark: false, confirmed: true), "return-confirmed-light.png")
         }
-        print("PASS: P0/P1 native checks (stealth sharingType=.none, screen recording zero-FP, flow protection, cursor clamp, Carbon hotkeys=\(registered), 4 menu states & submenus, 4 soundscapes, smart idle return toast)")
+        print("PASS: P0/P1 native checks (stealth sharingType=.none on 3 popups, cursor-pill removed, confirm-commit & centered physics, screen recording zero-FP, flow protection, Carbon hotkeys=\(registered), 4 menu states & submenus, 4 soundscapes, smart idle return toast)")
     }
 
     private func verifyMutedMeetings() {

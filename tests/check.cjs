@@ -1275,12 +1275,12 @@ scenario('#1/#2/#3/#4/#7/#9 批量体验优化：打字暂缓、录屏暂停、�
   })
   await page.reload()
 
-  // Verify default-ON prefs & zero #5/#6/#8
+  // Verify default-ON prefs & zero #5/#6/#8 & cursorCountdown removed
   assert.deepEqual(await inspect(()=>[
     prefs.flowProtect,prefs.hideInScreenCapture,prefs.detectScreenRecording,prefs.exitGuard,
-    prefs.smartIdleReset,prefs.globalHotkeys,prefs.cursorCountdown,prefs.soundPack,
-    'longBreak' in prefs,'focusApps' in prefs,'coalesceReminders' in prefs
-  ]),[true,true,true,true,true,true,true,'bowl',false,false,false])
+    prefs.smartIdleReset,prefs.globalHotkeys,prefs.soundPack,
+    'cursorCountdown' in prefs,'longBreak' in prefs,'focusApps' in prefs,'coalesceReminders' in prefs
+  ]),[true,true,true,true,true,true,'bowl',false,false,false,false])
 
   // #1 Flow Protection: defers scheduled break at 0s while flowDeferred=true; immediate break & notice-start bypass it!
   const flowRes=await inspect(()=>{
@@ -1395,10 +1395,10 @@ scenario('#1/#2/#3/#4/#7/#9 批量体验优化：打字暂缓、录屏暂停、�
     }
   }
   await click('tabLessons');await page.check('#sound');await page.selectOption('#soundPack','wood')
-  await click('tabClock');await page.uncheck('#cursorCountdown')
+  await click('tabClock');assert.equal(await page.locator('#cursorCountdown').count(),0)
   await click('tabTempo');await page.uncheck('#globalHotkeys');await click('save')
   await page.reload()
-  assert.deepEqual(await inspect(()=>[prefs.soundPack,prefs.cursorCountdown,prefs.globalHotkeys]),['wood',false,false])
+  assert.deepEqual(await inspect(()=>[prefs.soundPack,prefs.globalHotkeys]),['wood',false])
 })
 scenario('Apple Design 休息进退动效：零闪烁延迟 home()、分层退场类、中途打断与减弱动态降级',async ({page,inspect,seek})=>{
   const sent=[]

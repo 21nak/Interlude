@@ -1,4 +1,97 @@
 import AppKit
+import QuartzCore
+
+// =========================================================================
+// Shared Apple Design / Emil Design Eng Motion Helpers (Centered Origin)
+// =========================================================================
+@MainActor
+enum GlassMotion {
+    /// Strong Apple/Emil ease-out: immediate tactile velocity, calm settle, zero overshoot
+    static let easeOut = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+    /// Smooth symmetric dismiss ease-out
+    static let easeDismiss = CAMediaTimingFunction(controlPoints: 0.25, 1.0, 0.35, 1.0)
+
+    /// Computes a CATransform3D scaled/translated around the view's exact visual center
+    /// (fixes AppKit's default (0,0) anchorPoint causing corner-drift when scaling!).
+    static func centeredTransform(bounds: NSRect, scale: CGFloat, tx: CGFloat = 0, ty: CGFloat = 0) -> CATransform3D {
+        let cx = bounds.midX
+        let cy = bounds.midY
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, cx + tx, cy + ty, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        return t
+    }
+
+    static func animateTransform(
+        on view: NSView,
+        scale: CGFloat,
+        tx: CGFloat = 0,
+        ty: CGFloat = 0,
+        duration: CFTimeInterval,
+        timing: CAMediaTimingFunction? = nil
+    ) {
+        let curve = timing ?? easeOut
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        let target = centeredTransform(bounds: view.bounds, scale: scale, tx: tx, ty: ty)
+        if duration <= 0 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.removeAnimation(forKey: "glassTransform")
+            layer.transform = target
+            CATransaction.commit()
+            return
+        }
+        // Apple Design §3 Interruptibility: always start from live presentation value
+        let fromValue = layer.presentation()?.transform ?? layer.transform
+        let anim = CABasicAnimation(keyPath: "transform")
+        anim.fromValue = NSValue(caTransform3D: fromValue)
+        anim.toValue = NSValue(caTransform3D: target)
+        anim.duration = duration
+        anim.timingFunction = curve
+        layer.transform = target
+        layer.add(anim, forKey: "glassTransform")
+    }
+
+    static func animateSpringPop(
+        on view: NSView,
+        fromScale: CGFloat,
+        toScale: CGFloat = 1.0,
+        damping: CGFloat = 15,
+        stiffness: CGFloat = 340
+    ) {
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        let target = centeredTransform(bounds: view.bounds, scale: toScale)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = target
+            CATransaction.commit()
+            return
+        }
+        let fromValue = centeredTransform(bounds: view.bounds, scale: fromScale)
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = NSValue(caTransform3D: fromValue)
+        spring.toValue = NSValue(caTransform3D: target)
+        spring.mass = 1.0
+        spring.stiffness = stiffness
+        spring.damping = damping
+        spring.duration = spring.settlingDuration
+        layer.transform = target
+        layer.add(spring, forKey: "glassTransform")
+    }
+
+    static func resetTransform(on view: NSView) {
+        guard let layer = view.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: "glassTransform")
+        layer.transform = CATransform3DIdentity
+        CATransaction.commit()
+    }
+}
 
 enum ReminderGlyphKind: String {
     case water
@@ -26,12 +119,21 @@ enum ReminderGlyphKind: String {
     }
 }
 
+/// Unified Apple Liquid Glass surface (continuous squircle, directional specular rim lighting,
+/// subtle top glass reflection, and optional whisper-quiet bottom progress trace).
 @MainActor
 final class ReminderGlassSurface: NSVisualEffectView {
     private let tintLayer = CALayer()
     private let sheenLayer = CAGradientLayer()
-    private let rimLayer = CAShapeLayer()
+    private let rimGradientLayer = CAGradientLayer()
+    private let rimMaskLayer = CAShapeLayer()
     private let outerLayer = CAShapeLayer()
+    private let progressTrackLayer = CALayer()
+    private let progressFillLayer = CALayer()
+    private var progressValue: CGFloat? = nil
+    private var highlightedState = false
+    private var confirmedState = false
+    private var forcedDark: Bool?
     var cornerRadiusValue: CGFloat = 29
 
     override init(frame: NSRect) {
@@ -41,32 +143,80 @@ final class ReminderGlassSurface: NSVisualEffectView {
         state = .active
         wantsLayer = true
         layer?.masksToBounds = true
+        layer?.cornerCurve = .continuous
+
+        tintLayer.cornerCurve = .continuous
         layer?.addSublayer(tintLayer)
+
+        sheenLayer.cornerCurve = .continuous
         sheenLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
         sheenLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
         layer?.addSublayer(sheenLayer)
-        rimLayer.fillColor = nil
-        rimLayer.lineWidth = 1.0
-        layer?.addSublayer(rimLayer)
+
+        // Directional optical rim: bright top specular edge tapering gently along sides & bottom
+        rimGradientLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        rimGradientLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        rimMaskLayer.fillColor = nil
+        rimMaskLayer.strokeColor = NSColor.white.cgColor
+        rimMaskLayer.lineWidth = 1.05
+        rimGradientLayer.mask = rimMaskLayer
+        layer?.addSublayer(rimGradientLayer)
+
         outerLayer.fillColor = nil
         outerLayer.lineWidth = 0.75
         layer?.addSublayer(outerLayer)
+
+        progressTrackLayer.isHidden = true
+        progressFillLayer.isHidden = true
+        progressTrackLayer.cornerRadius = 0.75
+        progressFillLayer.cornerRadius = 0.75
+        layer?.addSublayer(progressTrackLayer)
+        layer?.addSublayer(progressFillLayer)
+
         updateAppearanceColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     var isDarkMode: Bool {
-        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        forcedDark ?? (effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
     }
 
     private static func roundedMask(size: NSSize, radius: CGFloat) -> NSImage {
-        let img = NSImage(size: size, flipped: false) { rect in
+        NSImage(size: size, flipped: false) { rect in
             NSColor.black.setFill()
             NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
             return true
         }
-        return img
+    }
+
+    func setProgress(_ value: CGFloat?, animated: Bool = false) {
+        progressValue = value.map { max(0, min(1, $0)) }
+        layoutProgress(animated: animated)
+    }
+
+    private func layoutProgress(animated: Bool) {
+        guard let value = progressValue, bounds.width > 40 else {
+            progressTrackLayer.isHidden = true
+            progressFillLayer.isHidden = true
+            return
+        }
+        let radius = min(cornerRadiusValue, min(bounds.width, bounds.height) / 2)
+        let insetX = max(24, radius * 0.94)
+        let trackW = max(12, bounds.width - insetX * 2)
+        let trackRect = CGRect(x: insetX, y: 2.8, width: trackW, height: 1.7)
+        let fillRect = CGRect(x: insetX, y: 2.8, width: max(0, trackW * value), height: 1.7)
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        if animated {
+            CATransaction.setAnimationDuration(0.24)
+            CATransaction.setAnimationTimingFunction(GlassMotion.easeOut)
+        }
+        progressTrackLayer.isHidden = false
+        progressFillLayer.isHidden = false
+        progressTrackLayer.frame = trackRect
+        progressFillLayer.frame = fillRect
+        CATransaction.commit()
     }
 
     override func layout() {
@@ -75,69 +225,165 @@ final class ReminderGlassSurface: NSVisualEffectView {
         let radius = min(cornerRadiusValue, min(bounds.width, bounds.height) / 2)
         maskImage = Self.roundedMask(size: bounds.size, radius: radius)
         layer?.cornerRadius = radius
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         tintLayer.frame = bounds
         tintLayer.cornerRadius = radius
         sheenLayer.frame = bounds
         sheenLayer.cornerRadius = radius
-        rimLayer.frame = bounds
+        rimGradientLayer.frame = bounds
+        rimMaskLayer.frame = bounds
         outerLayer.frame = bounds
-        rimLayer.path = CGPath(roundedRect: bounds.insetBy(dx: 0.85, dy: 0.85), cornerWidth: max(0, radius - 0.85), cornerHeight: max(0, radius - 0.85), transform: nil)
+        rimMaskLayer.path = CGPath(roundedRect: bounds.insetBy(dx: 0.9, dy: 0.9), cornerWidth: max(0, radius - 0.9), cornerHeight: max(0, radius - 0.9), transform: nil)
         outerLayer.path = CGPath(roundedRect: bounds.insetBy(dx: 0.375, dy: 0.375), cornerWidth: max(0, radius - 0.375), cornerHeight: max(0, radius - 0.375), transform: nil)
-        updateAppearanceColors()
+        layoutProgress(animated: false)
+        updateAppearanceColors(highlighted: highlightedState, confirmed: confirmedState, dark: forcedDark)
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateAppearanceColors()
+        updateAppearanceColors(highlighted: highlightedState, confirmed: confirmedState, dark: forcedDark)
     }
 
-    func updateAppearanceColors(highlighted: Bool = false) {
+    func updateAppearanceColors(highlighted: Bool = false, confirmed: Bool = false, dark explicitDark: Bool? = nil) {
+        highlightedState = highlighted
+        confirmedState = confirmed
+        if let explicitDark { forcedDark = explicitDark }
+        let dark = isDarkMode
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if isDarkMode {
+        if dark {
             material = .hudWindow
-            let alpha: CGFloat = highlighted ? 0.52 : 0.68
-            tintLayer.backgroundColor = NSColor(srgbRed: 13/255, green: 14/255, blue: 17/255, alpha: alpha).cgColor
-            sheenLayer.colors = [
-                NSColor.white.withAlphaComponent(highlighted ? 0.22 : 0.15).cgColor,
-                NSColor.white.withAlphaComponent(0.02).cgColor,
-                NSColor.clear.cgColor
-            ]
-            sheenLayer.locations = [0, 0.44, 1]
-            rimLayer.strokeColor = NSColor.white.withAlphaComponent(highlighted ? 0.42 : 0.30).cgColor
-            outerLayer.strokeColor = NSColor.black.withAlphaComponent(0.42).cgColor
+            if confirmed {
+                // Crisp high-contrast luminous polarity inversion on confirm (neutral alabaster glass)
+                tintLayer.backgroundColor = NSColor(srgbRed: 248/255, green: 248/255, blue: 245/255, alpha: 0.94).cgColor
+                sheenLayer.colors = [
+                    NSColor.white.withAlphaComponent(0.60).cgColor,
+                    NSColor.white.withAlphaComponent(0.10).cgColor,
+                    NSColor.clear.cgColor
+                ]
+                sheenLayer.locations = [0, 0.45, 1]
+                rimGradientLayer.colors = [
+                    NSColor.white.withAlphaComponent(0.98).cgColor,
+                    NSColor.white.withAlphaComponent(0.65).cgColor,
+                    NSColor.white.withAlphaComponent(0.45).cgColor
+                ]
+                rimGradientLayer.locations = [0, 0.45, 1]
+                outerLayer.strokeColor = NSColor.black.withAlphaComponent(0.32).cgColor
+            } else {
+                let alpha: CGFloat = highlighted ? 0.50 : 0.58
+                tintLayer.backgroundColor = NSColor(srgbRed: 16/255, green: 18/255, blue: 23/255, alpha: alpha).cgColor
+                sheenLayer.colors = [
+                    NSColor.white.withAlphaComponent(highlighted ? 0.25 : 0.17).cgColor,
+                    NSColor.white.withAlphaComponent(highlighted ? 0.05 : 0.025).cgColor,
+                    NSColor.clear.cgColor
+                ]
+                sheenLayer.locations = [0, 0.46, 1]
+                rimGradientLayer.colors = [
+                    NSColor.white.withAlphaComponent(highlighted ? 0.52 : 0.40).cgColor,
+                    NSColor.white.withAlphaComponent(highlighted ? 0.24 : 0.18).cgColor,
+                    NSColor.white.withAlphaComponent(highlighted ? 0.16 : 0.11).cgColor
+                ]
+                rimGradientLayer.locations = [0, 0.48, 1]
+                outerLayer.strokeColor = NSColor.black.withAlphaComponent(0.48).cgColor
+            }
+            progressTrackLayer.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+            progressFillLayer.backgroundColor = NSColor.white.withAlphaComponent(highlighted ? 0.52 : 0.36).cgColor
         } else {
             material = .popover
-            let alpha: CGFloat = highlighted ? 0.90 : 0.76
-            tintLayer.backgroundColor = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: alpha).cgColor
-            sheenLayer.colors = [
-                NSColor.white.withAlphaComponent(0.66).cgColor,
-                NSColor.white.withAlphaComponent(0.08).cgColor,
-                NSColor.clear.cgColor
-            ]
-            sheenLayer.locations = [0, 0.48, 1]
-            rimLayer.strokeColor = NSColor.white.withAlphaComponent(0.92).cgColor
-            outerLayer.strokeColor = NSColor(srgbRed: 16/255, green: 18/255, blue: 22/255, alpha: 0.12).cgColor
+            if confirmed {
+                // Crisp high-contrast polarity inversion on confirm (deep obsidian glass)
+                tintLayer.backgroundColor = NSColor(srgbRed: 22/255, green: 24/255, blue: 29/255, alpha: 0.92).cgColor
+                sheenLayer.colors = [
+                    NSColor.white.withAlphaComponent(0.24).cgColor,
+                    NSColor.white.withAlphaComponent(0.04).cgColor,
+                    NSColor.clear.cgColor
+                ]
+                sheenLayer.locations = [0, 0.45, 1]
+                rimGradientLayer.colors = [
+                    NSColor.white.withAlphaComponent(0.42).cgColor,
+                    NSColor.white.withAlphaComponent(0.18).cgColor,
+                    NSColor.white.withAlphaComponent(0.12).cgColor
+                ]
+                rimGradientLayer.locations = [0, 0.45, 1]
+                outerLayer.strokeColor = NSColor.black.withAlphaComponent(0.32).cgColor
+            } else {
+                let alpha: CGFloat = highlighted ? 0.80 : 0.72
+                tintLayer.backgroundColor = NSColor(srgbRed: 253/255, green: 253/255, blue: 255/255, alpha: alpha).cgColor
+                sheenLayer.colors = [
+                    NSColor.white.withAlphaComponent(highlighted ? 0.86 : 0.76).cgColor,
+                    NSColor.white.withAlphaComponent(0.14).cgColor,
+                    NSColor.clear.cgColor
+                ]
+                sheenLayer.locations = [0, 0.48, 1]
+                rimGradientLayer.colors = [
+                    NSColor.white.withAlphaComponent(0.98).cgColor,
+                    NSColor.white.withAlphaComponent(0.68).cgColor,
+                    NSColor.white.withAlphaComponent(0.52).cgColor
+                ]
+                rimGradientLayer.locations = [0, 0.5, 1]
+                outerLayer.strokeColor = NSColor(srgbRed: 18/255, green: 22/255, blue: 28/255, alpha: highlighted ? 0.16 : 0.11).cgColor
+            }
+            progressTrackLayer.backgroundColor = NSColor(srgbRed: 18/255, green: 22/255, blue: 28/255, alpha: 0.08).cgColor
+            progressFillLayer.backgroundColor = NSColor(srgbRed: 18/255, green: 22/255, blue: 28/255, alpha: highlighted ? 0.42 : 0.28).cgColor
         }
         CATransaction.commit()
     }
 }
 
+/// Subtle frosted circular icon well behind the animated water/stand/eye glyph.
+@MainActor
+final class ReminderIconWell: NSView {
+    private var forcedDark: Bool?
+    private var highlighted = false
+
+    func update(dark: Bool? = nil, highlighted: Bool = false) {
+        if let dark { forcedDark = dark }
+        self.highlighted = highlighted
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let dark = forcedDark ?? (effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let rect = bounds.insetBy(dx: 0.75, dy: 0.75)
+        let fill = dark
+            ? NSColor.white.withAlphaComponent(highlighted ? 0.11 : 0.075)
+            : NSColor(srgbRed: 20/255, green: 24/255, blue: 30/255, alpha: highlighted ? 0.065 : 0.045)
+        let stroke = dark
+            ? NSColor.white.withAlphaComponent(highlighted ? 0.20 : 0.13)
+            : NSColor(srgbRed: 20/255, green: 24/255, blue: 30/255, alpha: highlighted ? 0.12 : 0.08)
+        ctx.setFillColor(fill.cgColor)
+        ctx.fillEllipse(in: rect)
+        ctx.setStrokeColor(stroke.cgColor)
+        ctx.setLineWidth(0.75)
+        ctx.strokeEllipse(in: rect)
+    }
+}
+
 @MainActor
 private final class ReminderCheckGlyphView: NSView {
+    var inverted = false
+    var forcedDark: Bool?
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let ink = dark
-            ? NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.95)
-            : NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.92)
+        let dark = forcedDark ?? (effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let useDarkInk = inverted ? dark : !dark
+        let ink = useDarkInk
+            ? NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.94)
+            : NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.96)
         let cx = bounds.midX
         let cy = bounds.midY
         ctx.setStrokeColor(ink.cgColor)
-        ctx.setLineWidth(2.05)
+        ctx.setLineWidth(inverted ? 2.3 : 2.05)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         ctx.move(to: CGPoint(x: cx - 5.2, y: cy + 0.1))
@@ -151,24 +397,39 @@ private final class ReminderCheckGlyphView: NSView {
 final class ReminderCheckOrb: NSButton {
     let glass = ReminderGlassSurface(frame: .zero)
     private let markView = ReminderCheckGlyphView(frame: .zero)
+    private let rippleLayer = CAShapeLayer()
     private var tracking: NSTrackingArea?
     private var hovered = false
+    private(set) var isConfirmed = false
+    private var forcedDark: Bool?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         isBordered = false
         title = ""
         wantsLayer = true
+        layer?.masksToBounds = false
         setAccessibilityLabel("知道了")
         toolTip = "知道了"
-        glass.cornerRadiusValue = 22
+
+        rippleLayer.fillColor = nil
+        rippleLayer.lineWidth = 1.5
+        rippleLayer.opacity = 0
+        layer?.addSublayer(rippleLayer)
+
+        glass.cornerRadiusValue = 23
         glass.autoresizingMask = [.width, .height]
         addSubview(glass)
+
         markView.autoresizingMask = [.width, .height]
         addSubview(markView)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private var isDarkMode: Bool {
+        forcedDark ?? (effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+    }
 
     override func layout() {
         super.layout()
@@ -176,6 +437,8 @@ final class ReminderCheckOrb: NSButton {
         glass.cornerRadiusValue = min(bounds.width, bounds.height) / 2
         glass.layoutSubtreeIfNeeded()
         markView.frame = bounds
+        rippleLayer.frame = bounds
+        rippleLayer.path = CGPath(ellipseIn: bounds.insetBy(dx: 1, dy: 1), transform: nil)
         updateInk()
     }
 
@@ -192,34 +455,74 @@ final class ReminderCheckOrb: NSButton {
         updateInk()
     }
 
-    func updateInk() {
-        glass.updateAppearanceColors(highlighted: hovered)
+    func resetState() {
+        isConfirmed = false
+        hovered = false
+        markView.inverted = false
+        rippleLayer.removeAllAnimations()
+        rippleLayer.opacity = 0
+        GlassMotion.resetTransform(on: self)
+        updateInk()
+    }
+
+    /// Plays the Apple Design confirm-commit beat: high-contrast polarity flip + centered spring pop + concentric glass ring.
+    func triggerConfirmFeedback(dark explicitDark: Bool? = nil) {
+        if let explicitDark { forcedDark = explicitDark }
+        isConfirmed = true
+        markView.inverted = true
+        updateInk(dark: forcedDark)
+
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        GlassMotion.animateSpringPop(on: self, fromScale: 0.90, toScale: 1.0, damping: 14, stiffness: 360)
+
+        let dark = isDarkMode
+        rippleLayer.removeAllAnimations()
+        rippleLayer.strokeColor = (dark ? NSColor.white : NSColor(srgbRed: 22/255, green: 24/255, blue: 29/255, alpha: 1))
+            .withAlphaComponent(dark ? 0.55 : 0.34).cgColor
+        let fromT = GlassMotion.centeredTransform(bounds: bounds, scale: 1.0)
+        let toT = GlassMotion.centeredTransform(bounds: bounds, scale: 1.44)
+        let scaleAnim = CABasicAnimation(keyPath: "transform")
+        scaleAnim.fromValue = NSValue(caTransform3D: fromT)
+        scaleAnim.toValue = NSValue(caTransform3D: toT)
+        let fadeAnim = CABasicAnimation(keyPath: "opacity")
+        fadeAnim.fromValue = 0.62
+        fadeAnim.toValue = 0.0
+        let group = CAAnimationGroup()
+        group.animations = [scaleAnim, fadeAnim]
+        group.duration = 0.30
+        group.timingFunction = GlassMotion.easeOut
+        rippleLayer.opacity = 0
+        rippleLayer.add(group, forKey: "confirmRipple")
+    }
+
+    func updateInk(dark explicitDark: Bool? = nil) {
+        if let explicitDark { forcedDark = explicitDark }
+        markView.forcedDark = forcedDark
+        glass.updateAppearanceColors(highlighted: hovered, confirmed: isConfirmed, dark: forcedDark)
         markView.needsDisplay = true
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard !isConfirmed else { return }
         hovered = true
         updateInk()
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.16
-                self.layer?.setAffineTransform(CGAffineTransform(scaleX: 1.05, y: 1.05))
-            }
-        }
+        GlassMotion.animateTransform(on: self, scale: 1.06, duration: 0.16)
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard !isConfirmed else { return }
         hovered = false
         updateInk()
-        layer?.setAffineTransform(.identity)
+        GlassMotion.animateTransform(on: self, scale: 1.0, duration: 0.16)
     }
 
     override func mouseDown(with event: NSEvent) {
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            layer?.setAffineTransform(CGAffineTransform(scaleX: 0.93, y: 0.93))
-        }
+        guard !isConfirmed else { return }
+        GlassMotion.animateTransform(on: self, scale: 0.90, duration: 0.09)
         super.mouseDown(with: event)
-        layer?.setAffineTransform(.identity)
+        if !isConfirmed {
+            GlassMotion.animateTransform(on: self, scale: hovered ? 1.06 : 1.0, duration: 0.14)
+        }
     }
 }
 
@@ -254,6 +557,7 @@ final class ReminderPulse: NSView {
     private(set) var elapsed = 0.0
     private(set) var kind: ReminderGlyphKind = .water
     private var reducedMotion = false
+    var forcedDark: Bool?
 
     override var isFlipped: Bool { true }
 
@@ -305,7 +609,7 @@ final class ReminderPulse: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let dark = forcedDark ?? (effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
         let ink = dark
             ? NSColor(srgbRed: 250/255, green: 249/255, blue: 246/255, alpha: 0.96)
             : NSColor(srgbRed: 18/255, green: 20/255, blue: 24/255, alpha: 0.94)
@@ -360,7 +664,6 @@ final class ReminderPulse: NSView {
         ctx.addPath(drop)
         ctx.clip()
 
-        // Translucent counter-tilted rear meniscus
         let bTilt = -sin(phase + 0.85) * 2.15 * env
         let bCrest = sin(phase * 1.25) * 1.2 * env
         let by = y - 0.75 * env
@@ -378,7 +681,6 @@ final class ReminderPulse: NSView {
         ctx.addPath(back)
         ctx.fillPath()
 
-        // Front rising water mass + crisp meniscus rim
         let wave = CGMutablePath()
         wave.move(to: CGPoint(x: 4, y: yL))
         wave.addCurve(to: CGPoint(x: 14, y: yM), control1: CGPoint(x: 8.4, y: yL - crest * 1.15), control2: CGPoint(x: 11.2, y: yM + crest * 0.65))
@@ -398,7 +700,6 @@ final class ReminderPulse: NSView {
         ctx.strokePath()
         ctx.restoreGState()
 
-        // Outer teardrop outline
         ctx.setStrokeColor(ink.withAlphaComponent(0.94).cgColor)
         ctx.setLineWidth(1.75)
         ctx.setLineJoin(.round)
@@ -462,10 +763,8 @@ final class ReminderPulse: NSView {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        // Head
         ctx.fillEllipse(in: CGRect(x: cx - 2.25, y: headY - 2.25, width: 4.5, height: 4.5))
 
-        // Sculpted torso
         let torso = CGMutablePath()
         torso.move(to: CGPoint(x: mir(rShX), y: shY))
         torso.addLine(to: CGPoint(x: rShX, y: shY))
@@ -479,7 +778,6 @@ final class ReminderPulse: NSView {
         ctx.addPath(torso)
         ctx.strokePath()
 
-        // Articulated legs (feet grounded at footY)
         ctx.setLineWidth(2.05)
         for sign in [-1.0, 1.0] {
             let leg = CGMutablePath()
@@ -490,7 +788,6 @@ final class ReminderPulse: NSView {
             ctx.strokePath()
         }
 
-        // Articulated arms (shoulder -> elbow -> wrist FK)
         ctx.setLineWidth(1.9)
         let armR = CGMutablePath()
         armR.move(to: CGPoint(x: rShX, y: shY))

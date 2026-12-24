@@ -56,7 +56,6 @@ prefs.flowProtect=true
 prefs.exitGuard=true
 prefs.smartIdleReset=true
 prefs.globalHotkeys=true
-prefs.cursorCountdown=true
 prefs.soundPack='bowl'
 prefs.idleMinutes=5
 const soundPacks=['bowl','bell','wood','classic']
@@ -119,7 +118,6 @@ function restorePrefs() {
   if (typeof stored.exitGuard==='boolean') prefs.exitGuard=stored.exitGuard
   if (typeof stored.smartIdleReset==='boolean') prefs.smartIdleReset=stored.smartIdleReset
   if (typeof stored.globalHotkeys==='boolean') prefs.globalHotkeys=stored.globalHotkeys
-  if (typeof stored.cursorCountdown==='boolean') prefs.cursorCountdown=stored.cursorCountdown
   if (soundPacks.includes(stored.soundPack)) prefs.soundPack=stored.soundPack
   if (idleOptions.includes(stored.idleMinutes)) prefs.idleMinutes=stored.idleMinutes
   if (typeof stored.log==='boolean') prefs.log=stored.log
@@ -219,7 +217,7 @@ function notify() {
     meetingUntil,outside,manualHold:held!==null,reminderAt:nextReminderTime(),
     notice:prefs.notice,snooze:prefs.snooze,breakMinutes:prefs.breakMinutes,lesson:lessons[next()].name,nextFocus:restartAfterNotice?prefs.minutes:0,
     detectScreenRecording:prefs.detectScreenRecording,detectMeetings:prefs.detectMeetings,detectCamera:prefs.detectCamera,detectVideo:prefs.detectVideo,
-    hideInScreenCapture:prefs.hideInScreenCapture,flowProtect:prefs.flowProtect,cursorCountdown:prefs.cursorCountdown,globalHotkeys:prefs.globalHotkeys,
+    hideInScreenCapture:prefs.hideInScreenCapture,flowProtect:prefs.flowProtect,globalHotkeys:prefs.globalHotkeys,
     soundPack:prefs.soundPack,idleMinutes:prefs.idleMinutes
   })
 }
@@ -727,8 +725,7 @@ function settings() {
     <div class="row presets" data-field="breakMinutes">${[1,3,5,10,15].map(value=>`<button data-act="restPreset${value}">${value}</button>`).join('')}</div></div>
     <p class="hint" id="breakHint">包含准备和训练，剩余时间留给自由休息。</p>
     <div class="group">${picker('notice','提前预告','秒')}<label class="row">拒绝后推迟<span class="line"><input type="number" id="snooze" min="1" max="60" required value="${prefs.snooze}"> 分钟</span></label>
-    <label class="row">打字或拖拽时暂缓休息<input type="checkbox" id="flowProtect" ${prefs.flowProtect?'checked':''}></label>
-    ${bridge?`<label class="row">进休息前 5 秒光标旁提示<input type="checkbox" id="cursorCountdown" ${prefs.cursorCountdown?'checked':''}></label>`:''}</div></div>
+    <label class="row">打字或拖拽时暂缓休息<input type="checkbox" id="flowProtect" ${prefs.flowProtect?'checked':''}></label></div></div>
     <div id="tabLessons" class="sheet" hidden>
     ${bridge?`<div class="group"><label class="row compactPref"><span class="line">${icon('compact')}右下角小窗</span><span class="dim" id="modeHint"></span><input id="compact" role="switch" type="checkbox" aria-label="右下角小窗" aria-describedby="modeHint" ${prefs.compact?'checked':''}></label></div>`:''}
     <div class="group">${Object.entries(lessons).map(lessonRow).join('')}</div>
@@ -812,7 +809,6 @@ function applySettings() {
   if (soundPacks.includes(byId('soundPack').value)) prefs.soundPack=byId('soundPack').value
   if (bridge) {
     prefs.compact=byId('compact').checked
-    if (byId('cursorCountdown')) prefs.cursorCountdown=byId('cursorCountdown').checked
     if (byId('globalHotkeys')) prefs.globalHotkeys=byId('globalHotkeys').checked
     if (byId('hideInScreenCapture')) prefs.hideInScreenCapture=byId('hideInScreenCapture').checked
   }
