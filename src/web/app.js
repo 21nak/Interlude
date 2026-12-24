@@ -1393,6 +1393,11 @@ function handleEscape() {
     if (!modal.open) send('closePanel')
     return
   }
+  const sheet=byId('scenerySheet')
+  if (sheet && !sheet.hidden) {
+    closeScenerySheet()
+    return
+  }
   if (pauseReason==='sleep') return
   if (session.scene==='waiting') return returnFromRest()
   if (!prefs.exitGuard) return finish('skip')
@@ -1502,11 +1507,72 @@ function displayLandscapes(period,primary) {
   const remaining=Object.keys(landscapeGroups).filter(group=>group!==period).flatMap(group=>landscapeGroups[group])
   return [...rotate(session.deck),...rotate(remaining)]
 }
+function formatCoords(coords) {
+  if (!Array.isArray(coords) || coords.length!==2) return ''
+  const [lat,lng]=coords
+  if (typeof lat!=='number' || typeof lng!=='number') return ''
+  return `${Math.abs(lat).toFixed(2)}°${lat>=0?'N':'S'}, ${Math.abs(lng).toFixed(2)}°${lng>=0?'E':'W'}`
+}
 function sceneryMeta(source) {
   const item=globalThis.SCENERY_META?.[source]
   if (item) return item
   const period=source?.match(/^scenery\/(morning|afternoon|evening|night)-/)?.[1] || landscapePeriod()
-  return {period,locationVerified:false,title:periodLabels[period] || '自然风景',region:'',intro:'',photographer:'',topTone:'dark',trScrim:.44,blScrim:.54}
+  return {period,locationVerified:false,title:periodLabels[period] || '自然风景',region:'',coords:null,facts:[],intro:'',detail:'',photographer:'',license:'',wikiUrl:'',mapUrl:'',sourceUrl:'',topTone:'dark',trScrim:.44,blScrim:.54}
+}
+function syncScenerySheet(source) {
+  const sheet=byId('scenerySheet')
+  if (!sheet) return
+  const meta=sceneryMeta(source)
+  sheet.dataset.photo=source
+  byId('sheetTitle').textContent=meta.title
+  byId('sheetRegionText').textContent=meta.region || periodLabels[meta.period] || ''
+  const facts=[...(meta.facts || [])]
+  const coordText=formatCoords(meta.coords)
+  if (coordText) facts.push(coordText)
+  byId('sheetFacts').innerHTML=facts.map(f=>`<span>${f}</span>`).join('')
+  byId('sheetDetail').textContent=meta.detail || meta.intro || ''
+  const creditParts=[]
+  if (meta.photographer) creditParts.push(`摄影 · ${meta.photographer}`)
+  if (meta.license) creditParts.push(meta.license)
+  byId('sheetCredit').textContent=creditParts.join(' · ')
+  const wikiBtn=byId('sheetWikiBtn')
+  const mapBtn=byId('sheetMapBtn')
+  const srcBtn=byId('sheetSourceBtn')
+  if (wikiBtn) {
+    wikiBtn.hidden=!meta.wikiUrl
+    wikiBtn.textContent=(meta.wikiLang==='en'?'Wikipedia 深入了解 ↗':'维基百科 · 深入了解 ↗')
+  }
+  if (mapBtn) mapBtn.hidden=!meta.mapUrl
+  if (srcBtn) srcBtn.hidden=!meta.sourceUrl
+}
+function openScenerySheet() {
+  if (!session || session.scene!=='rest' || session.compact) return
+  const sheet=byId('scenerySheet')
+  const plaque=byId('sceneryPlaque')
+  if (!sheet || !plaque) return
+  syncScenerySheet(plaque.dataset.photo || '')
+  sheet.hidden=false
+  plaque.classList.add('is-dim')
+}
+function closeScenerySheet() {
+  const sheet=byId('scenerySheet')
+  const plaque=byId('sceneryPlaque')
+  if (sheet) sheet.hidden=true
+  if (plaque) plaque.classList.remove('is-dim')
+}
+function openSceneryExternal(field) {
+  const photo=byId('scenerySheet')?.dataset.photo || byId('sceneryPlaque')?.dataset.photo
+  if (!photo) return
+  const meta=sceneryMeta(photo)
+  const url=meta[field]
+  if (!url) return
+  if (bridge) {
+    closeScenerySheet()
+    send('openExternal',{url,exitRest:true})
+    finish('skip')
+  } else {
+    window.open(url,'_blank','noopener,noreferrer')
+  }
 }
 function applySceneryPlaque(source) {
   const meta=sceneryMeta(source)
@@ -1519,9 +1585,16 @@ function applySceneryPlaque(source) {
   plaque.dataset.photo=source
   byId('sceneryTitle').textContent=meta.title
   byId('sceneryRegionText').textContent=meta.region || periodLabels[meta.period] || ''
+  const coordEl=byId('sceneryCoords')
+  const coordStr=formatCoords(meta.coords)
+  if (coordEl) {
+    coordEl.textContent=coordStr?`· ${coordStr}`:''
+    coordEl.hidden=!coordStr
+  }
   byId('sceneryIntro').textContent=meta.intro || ''
   byId('sceneryCredit').textContent=meta.photographer?`摄影 · ${meta.photographer}`:''
   plaque.hidden=false
+  syncScenerySheet(source)
   if (!reducedMotion.matches) {
     plaque.classList.remove('is-swap')
     void plaque.offsetWidth
@@ -1595,7 +1668,7 @@ function prepareScene(scene) {
       <p>慢下来，享受这段间奏</p>`
     app.insertAdjacentHTML('afterbegin',valley)
     if (!byId('sceneryPlaque')) {
-      app.insertAdjacentHTML('beforeend',`<aside class="rest-plaque" id="sceneryPlaque" data-verified="false" hidden aria-label="壁纸信息"><h2 class="rest-place" id="sceneryTitle"></h2><div class="rest-region"><svg class="rest-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sceneryRegionText"></span></div><p class="rest-intro" id="sceneryIntro"></p><div class="rest-credit" id="sceneryCredit"></div></aside>`)
+      app.insertAdjacentHTML('beforeend',`<aside class="rest-plaque" id="sceneryPlaque" data-act="sceneryDetail" data-verified="false" hidden aria-label="壁纸地点信息，点击查看详情"><h2 class="rest-place" id="sceneryTitle"></h2><div class="rest-region"><svg class="rest-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sceneryRegionText"></span><span class="rest-coords" id="sceneryCoords" hidden></span></div><p class="rest-intro" id="sceneryIntro"></p><div class="rest-meta-row"><div class="rest-credit" id="sceneryCredit"></div><button type="button" class="rest-explore" data-act="sceneryDetail">深入了解 ↗</button></div></aside><section class="scenery-sheet" id="scenerySheet" role="dialog" aria-label="地点详情" hidden><div class="sheet-head"><div><h2 class="sheet-title" id="sheetTitle"></h2><div class="sheet-region"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sheetRegionText"></span></div></div><button type="button" class="sheet-close" data-act="closeScenerySheet" aria-label="关闭地点详情">✕</button></div><div class="sheet-facts" id="sheetFacts"></div><p class="sheet-detail" id="sheetDetail"></p><div class="sheet-credit" id="sheetCredit"></div><div class="sheet-actions"><button type="button" class="sheet-btn primary" id="sheetWikiBtn" data-act="openSceneryWiki">维基百科 · 深入了解 ↗</button><button type="button" class="sheet-btn" id="sheetMapBtn" data-act="openSceneryMap">Apple 地图 ↗</button><button type="button" class="sheet-btn" id="sheetSourceBtn" data-act="openScenerySource">查看原图 ↗</button></div></section>`)
     }
     const secondSnooze=breakSnoozeSecond()
     app.querySelector('footer').innerHTML=`<div class="escHint" id="escHint" role="status" hidden>再按一次 Esc 退出</div><div class="actions"><button data-act="skip">${icon('skip')}<span id="skipLabel">提前结束休息</span></button><button data-act="later1" ${held!==null?'hidden':''}>+1 分</button><button data-act="later" ${held!==null?'hidden':''}>+${secondSnooze} 分</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p><kbd>空格</kbd> <span id="keyPause">暂停</span>　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>→</kbd> 换图　<kbd>Esc</kbd> ${prefs.exitGuard?'双击退出':'退出'}</p>`
@@ -1617,6 +1690,7 @@ function prepareScene(scene) {
 }
 function waitForReturn(ring=true) {
   prepareScene('rest')
+  closeScenerySheet()
   if (!session.photo) changeLandscape()
   session.scene='waiting'
   cancelAnimationFrame(frame)
@@ -1861,7 +1935,13 @@ function act(action,control) {
   if (action==='skip') return finish('skip')
   if (session) {
     if (action==='scenery' && session.scene==='rest') changeLandscape()
+    if (action==='sceneryDetail' && session.scene==='rest') openScenerySheet()
+    if (action==='closeScenerySheet') closeScenerySheet()
+    if (action==='openSceneryWiki') openSceneryExternal('wikiUrl')
+    if (action==='openSceneryMap') openSceneryExternal('mapUrl')
+    if (action==='openScenerySource') openSceneryExternal('sourceUrl')
     if (action==='windowMode' && bridge) {
+      closeScenerySheet()
       session.compact=!session.compact
       showWindowMode()
       send('windowMode',{compact:session.compact})
@@ -1986,7 +2066,11 @@ function animate() {
 }
 document.addEventListener('click',event=>{
   const control=event.target.closest('[data-act]')
-  if (!control) return
+  if (!control) {
+    const sheet=byId('scenerySheet')
+    if (sheet && !sheet.hidden && !event.target.closest('#scenerySheet')) closeScenerySheet()
+    return
+  }
   audioReady()
   act(control.dataset.act,control)
 })

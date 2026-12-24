@@ -1040,17 +1040,17 @@ scenario('Windows 托盘接口使用 WebView2，提醒和开机自启发往本�
   await click('help')
   assert.match(await page.locator('dialog').innerText(),/托盘图标/)
 })
-scenario('全部 50 张壁纸按稳定键离线提供简介，核实与无地点降级正确，切图与明暗护字同步',async({page,inspect,click,seek})=>{
+scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳转链接，切图与详情卡同步',async({page,inspect,click,seek})=>{
   const audit=await inspect(()=>{
     const meta=globalThis.SCENERY_META || {}
     const keys=Object.values(landscapeGroups).flat()
-    const missing=keys.filter(k=>!meta[k] || !meta[k].title || !meta[k].intro)
-    const badCopy=keys.filter(k=>/未知|暂无位置|N\/A|undefined/i.test(`${meta[k]?.title}${meta[k]?.region}${meta[k]?.intro}`))
+    const missing=keys.filter(k=>!meta[k] || !meta[k].title || !meta[k].region || !meta[k].intro || !meta[k].detail || !meta[k].wikiUrl || !meta[k].mapUrl || !Array.isArray(meta[k].coords))
+    const badCopy=keys.filter(k=>/未知|暂无位置|N\/A|undefined/i.test(`${meta[k]?.title}${meta[k]?.region}${meta[k]?.intro}${meta[k]?.detail}`))
     const verified=keys.filter(k=>meta[k]?.locationVerified).length
     const sceneOnly=keys.filter(k=>meta[k] && !meta[k].locationVerified).length
     return {total:keys.length,missing,badCopy,verified,sceneOnly}
   })
-  assert.deepEqual(audit,{total:50,missing:[],badCopy:[],verified:17,sceneOnly:33})
+  assert.deepEqual(audit,{total:50,missing:[],badCopy:[],verified:50,sceneOnly:0})
 
   await page.setViewportSize({width:1440,height:900})
   await page.emulateMedia({reducedMotion:'reduce'})
@@ -1069,6 +1069,7 @@ scenario('全部 50 张壁纸按稳定键离线提供简介，核实与无地点
     return {
       title:byId('sceneryTitle').textContent,
       region:byId('sceneryRegionText').textContent,
+      coords:byId('sceneryCoords').textContent,
       intro:byId('sceneryIntro').textContent,
       verified:byId('sceneryPlaque').dataset.verified,
       topTone:app.dataset.topTone,
@@ -1079,26 +1080,47 @@ scenario('全部 50 张壁纸按稳定键离线提供简介，核实与无地点
   })
   assert.equal(verifiedState.title,'布莱埃斯湖')
   assert.equal(verifiedState.region,'意大利南蒂罗尔')
+  assert.match(verifiedState.coords,/46\.69°N/)
   assert.ok(verifiedState.intro.length>=12)
   assert.equal(verifiedState.verified,'true')
   assert.equal(verifiedState.clockTopRight,true)
   assert.equal(verifiedState.plaqueBottomLeft,true)
   assert.equal(verifiedState.noOverlap,true)
 
-  // ArrowRight switches wallpaper to bright-sky photo (Kythira) -> topTone flips to bright
+  // Click plaque / "深入了解" opens Liquid Glass detail sheet with deep description & jump buttons
+  await click('sceneryDetail')
+  const sheetOpen=await inspect(()=>({
+    visible:!byId('scenerySheet').hidden,
+    title:byId('sheetTitle').textContent,
+    detailLen:byId('sheetDetail').textContent.length,
+    factsCount:byId('sheetFacts').children.length,
+    hasWiki:!byId('sheetWikiBtn').hidden,
+    hasMap:!byId('sheetMapBtn').hidden,
+    hasSrc:!byId('sheetSourceBtn').hidden
+  }))
+  assert.equal(sheetOpen.visible,true)
+  assert.equal(sheetOpen.title,'布莱埃斯湖')
+  assert.ok(sheetOpen.detailLen>=40)
+  assert.ok(sheetOpen.factsCount>=3)
+  assert.deepEqual([sheetOpen.hasWiki,sheetOpen.hasMap,sheetOpen.hasSrc],[true,true,true])
+
+  // ArrowRight while detail sheet is open live-syncs sheet to next verified landmark (Kythira)
   await page.keyboard.press('ArrowRight')
   await page.waitForSelector('img[src="scenery/afternoon-08.webp"]')
-  assert.deepEqual(await inspect(()=>[byId('sceneryTitle').textContent,app.dataset.topTone]),['基西拉岛','bright'])
+  assert.deepEqual(await inspect(()=>[byId('sceneryTitle').textContent,byId('sheetTitle').textContent,app.dataset.topTone]),['基西拉岛','基西拉岛','bright'])
 
-  // Button click switches to unverified scene-only photo (morning-01) -> no guessed place, no pin
+  // Pressing Esc closes the detail sheet FIRST without exiting rest!
+  await page.keyboard.press('Escape')
+  assert.equal(await inspect(()=>byId('scenerySheet').hidden && !!session),true)
+
+  // Button click switches to morning-01 (now verified Mount Fuji!)
   await click('scenery')
   await page.waitForSelector('img[src="scenery/morning-01.webp"]')
   assert.deepEqual(await inspect(()=>[
     byId('sceneryTitle').textContent,
     byId('sceneryRegionText').textContent,
-    byId('sceneryPlaque').dataset.verified,
-    getComputedStyle(app.querySelector('.rest-pin')).display
-  ]),['晨雾山脊','清晨风景','false','none'])
+    byId('sceneryPlaque').dataset.verified
+  ]),['富士山','日本山梨 / 静冈县','true'])
 
   // Narrow viewport 420x780: plaque and footer stack cleanly without overlap
   await page.setViewportSize({width:420,height:780})
@@ -1109,6 +1131,24 @@ scenario('全部 50 张壁纸按稳定键离线提供简介，核实与无地点
   })
   assert.equal(narrowClean,true)
   await click('skip')
+
+  // Verify direct external jump (Wikipedia & Apple Maps) in bridge mode emits openExternal and exits rest
+  await page.setViewportSize({width:1440,height:900})
+  await page.addInitScript(()=>{
+    window.extCalls=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:m=>{if(m.command==='openExternal')window.extCalls.push(m)}}}}
+  })
+  await page.reload()
+  await inspect(()=>{window.seq=['scenery/morning-01.webp'];nextLandscape=()=>window.seq.shift()||'scenery/morning-01.webp';prefs.sound=false;start('eye')})
+  await seek(30)
+  await page.waitForSelector('img[src="scenery/morning-01.webp"]')
+  await click('sceneryDetail')
+  await click('openSceneryWiki')
+  const ext=await inspect(()=>window.extCalls)
+  assert.equal(ext.length,1)
+  assert.match(ext[0].url,/^https:\/\/zh\.wikipedia\.org\/wiki\//)
+  assert.equal(ext[0].exitRest,true)
+  assert.equal(await inspect(()=>!session),true)
 })
 scenario('V8 快提醒液态玻璃、水滴与站立真实形态变化、设置行悬停同步与减弱动态',async({page,inspect,click})=>{
   await page.setViewportSize({width:960,height:640})

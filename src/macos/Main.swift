@@ -357,6 +357,14 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         updates.check()
     }
 
+    static func allowedExternalURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else { return nil }
+        let allowed = ["zh.wikipedia.org", "en.wikipedia.org", "maps.apple.com", "unsplash.com", "images.unsplash.com", "commons.wikimedia.org"]
+        return allowed.contains(host) ? url : nil
+    }
+
     @objc private func openRelease() {
         guard !locked, !verifying, let url = updates.state.downloadURL else { return }
         NSWorkspace.shared.open(url)
@@ -1440,6 +1448,16 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 meetingName = ""
                 update()
             }
+        case "openExternal":
+            guard message.webView?.url?.standardizedFileURL == entry.standardizedFileURL,
+                  let raw = data["url"] as? String,
+                  let url = Self.allowedExternalURL(raw) else { return }
+            if !verifying {
+                NSWorkspace.shared.open(url)
+                if locked && (data["exitRest"] as? Bool ?? true) {
+                    uncover(animated: true)
+                }
+            }
         case "checkUpdates", "setAutomaticChecks", "openRelease":
             guard !verifying, !locked, message.webView?.url?.standardizedFileURL == entry.standardizedFileURL else { return }
             if command == "checkUpdates" { updates.check() }
@@ -2138,6 +2156,15 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         precondition(reminderDismiss.isConfirmed)
         reminderDismiss.resetState()
         precondition(!reminderDismiss.isConfirmed)
+
+        // Verify wallpaper external jump allowlist (accepts wiki/maps/commons/unsplash https, rejects unsafe schemes/hosts)
+        precondition(Self.allowedExternalURL("https://zh.wikipedia.org/wiki/%E5%AF%8C%E5%A3%AB%E5%B1%B1") != nil)
+        precondition(Self.allowedExternalURL("https://maps.apple.com/?ll=35.3606,138.7274&q=%E5%AF%8C%E5%A3%AB%E5%B1%B1") != nil)
+        precondition(Self.allowedExternalURL("https://commons.wikimedia.org/wiki/File:Test.jpg") != nil)
+        precondition(Self.allowedExternalURL("https://unsplash.com/photos/X0OoHrPvgXE") != nil)
+        precondition(Self.allowedExternalURL("file:///etc/passwd") == nil)
+        precondition(Self.allowedExternalURL("javascript:alert(1)") == nil)
+        precondition(Self.allowedExternalURL("https://evil.example.com/phish") == nil)
 
         // #7 Carbon global hotkeys register + unregister cleanly without crash/permission prompt
         let registered = hotkeys.registerAll()
