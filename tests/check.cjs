@@ -1063,6 +1063,7 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
   await seek(30)
   await page.waitForSelector('img[src="scenery/afternoon-01.webp"]')
   const verifiedState=await inspect(()=>{
+    const headerBox=app.querySelector('header').getBoundingClientRect()
     const clockBox=byId('restClock').getBoundingClientRect()
     const plaqueBox=byId('sceneryPlaque').getBoundingClientRect()
     const dockBox=app.querySelector('footer').getBoundingClientRect()
@@ -1073,6 +1074,7 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
       intro:byId('sceneryIntro').textContent,
       verified:byId('sceneryPlaque').dataset.verified,
       topTone:app.dataset.topTone,
+      headerTopRight:headerBox.left>innerWidth*0.5 && headerBox.top<innerHeight*0.15 && headerBox.right<=innerWidth && headerBox.bottom<=clockBox.top+1,
       clockTopRight:clockBox.left>innerWidth*0.5 && clockBox.top<innerHeight*0.35,
       plaqueBottomLeft:plaqueBox.left<innerWidth*0.25 && plaqueBox.bottom>innerHeight*0.7,
       noOverlap:plaqueBox.right<dockBox.left
@@ -1083,6 +1085,7 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
   assert.match(verifiedState.coords,/46\.69°N/)
   assert.ok(verifiedState.intro.length>=12)
   assert.equal(verifiedState.verified,'true')
+  assert.equal(verifiedState.headerTopRight,true)
   assert.equal(verifiedState.clockTopRight,true)
   assert.equal(verifiedState.plaqueBottomLeft,true)
   assert.equal(verifiedState.noOverlap,true)
@@ -1122,17 +1125,19 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
     byId('sceneryPlaque').dataset.verified
   ]),['富士山','日本山梨 / 静冈县','true'])
 
-  // Narrow viewport 420x780: plaque and footer stack cleanly without overlap
+  // Narrow viewport 420x780: top-right header clears clock; plaque and footer stack cleanly without overlap
   await page.setViewportSize({width:420,height:780})
   const narrowClean=await inspect(()=>{
+    const h=app.querySelector('header').getBoundingClientRect()
+    const c=byId('restClock').getBoundingClientRect()
     const p=byId('sceneryPlaque').getBoundingClientRect()
     const f=app.querySelector('footer').getBoundingClientRect()
-    return p.bottom<=f.top+1 && p.left>=0 && p.right<=innerWidth && f.right<=innerWidth
+    return h.left>innerWidth*0.3 && h.right<=innerWidth && h.bottom<=c.top+1 && p.bottom<=f.top+1 && p.left>=0 && p.right<=innerWidth && f.right<=innerWidth
   })
   assert.equal(narrowClean,true)
   await click('skip')
 
-  // Verify direct external jump (Wikipedia & Apple Maps) in bridge mode emits openExternal and exits rest
+  // Verify native top-right cluster (header left of #windowMode, top-left clear) + direct external jump (Wikipedia & Apple Maps)
   await page.setViewportSize({width:1440,height:900})
   await page.addInitScript(()=>{
     window.extCalls=[]
@@ -1142,6 +1147,31 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
   await inspect(()=>{window.seq=['scenery/morning-01.webp'];nextLandscape=()=>window.seq.shift()||'scenery/morning-01.webp';prefs.sound=false;start('eye')})
   await seek(30)
   await page.waitForSelector('img[src="scenery/morning-01.webp"]')
+  const nativeTopRight=await inspect(()=>{
+    const h=app.querySelector('header').getBoundingClientRect()
+    const m=byId('windowMode').getBoundingClientRect()
+    const c=byId('restClock').getBoundingClientRect()
+    const gap=m.left-h.right
+    return {
+      topLeftClear:h.left>innerWidth*0.5,
+      rowAligned:Math.abs(h.top-m.top)<=1 && Math.abs(h.height-m.height)<=1,
+      cleanGap:gap>=6 && gap<=12,
+      aboveClock:h.bottom<=c.top+1 && m.bottom<=c.top+1,
+      withinRight:m.right<=innerWidth
+    }
+  })
+  assert.deepEqual(nativeTopRight,{topLeftClear:true,rowAligned:true,cleanGap:true,aboveClock:true,withinRight:true})
+  await page.setViewportSize({width:420,height:780})
+  await page.waitForTimeout(60)
+  const nativeNarrow=await inspect(()=>{
+    const h=app.querySelector('header').getBoundingClientRect()
+    const m=byId('windowMode').getBoundingClientRect()
+    const c=byId('restClock').getBoundingClientRect()
+    const gap=m.left-h.right
+    return h.left>=12 && gap>=4 && gap<=10 && Math.abs(h.top-m.top)<=1 && h.bottom<=c.top+1 && m.right<=innerWidth
+  })
+  assert.equal(nativeNarrow,true)
+  await page.setViewportSize({width:1440,height:900})
   await click('sceneryDetail')
   await click('openSceneryWiki')
   const ext=await inspect(()=>window.extCalls)

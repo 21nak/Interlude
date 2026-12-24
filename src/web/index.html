@@ -183,11 +183,11 @@ dialog .autoPause{padding:2px 9px;background:#ffffff08;border-color:#ffffff12}.a
 .rest.locked main:before{background:radial-gradient(ellipse 56% 46% at 94% 10%,rgba(8,10,14,var(--r-tr-scrim)) 0%,transparent 100%);z-index:-1;transition:opacity .45s ease}
 .rest.locked main[data-top-tone=bright]:before{opacity:0}
 .rest.locked main:after{content:'';position:absolute;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(ellipse 66% 46% at 10% 94%,rgba(8,10,14,var(--r-bl-scrim)) 0%,transparent 100%),linear-gradient(to top,rgba(8,10,14,.50) 0%,transparent 36%)}
-.rest.locked:not(.compact):not(.waiting) header{top:clamp(18px,3.2vh,34px);left:clamp(20px,3.8vw,52px);right:auto;height:36px;padding:0 14px;border-radius:999px;font-size:12px;font-weight:500;opacity:1;color:rgba(247,245,240,.94);background:rgba(14,16,21,.52);backdrop-filter:blur(26px) saturate(185%);-webkit-backdrop-filter:blur(26px) saturate(185%);box-shadow:inset 0 1px .5px rgba(255,255,255,.38),inset 0 -1px .5px rgba(255,255,255,.16),0 10px 28px rgba(0,0,0,.28)}
+.rest.locked:not(.compact):not(.waiting) header{top:clamp(18px,3.2vh,34px);left:auto;right:clamp(20px,3.8vw,52px);height:36px;padding:0 14px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap;opacity:1;color:rgba(247,245,240,.94);background:rgba(14,16,21,.52);backdrop-filter:blur(26px) saturate(185%);-webkit-backdrop-filter:blur(26px) saturate(185%);box-shadow:inset 0 1px .5px rgba(255,255,255,.38),inset 0 -1px .5px rgba(255,255,255,.16),0 10px 28px rgba(0,0,0,.28)}
+.rest.locked:not(.compact):not(.waiting) main:has(#windowMode) header{right:calc(clamp(20px,3.8vw,52px) + var(--mode-w,82px) + 8px)}
 .rest.locked:not(.compact) #windowMode{top:clamp(18px,3.2vh,34px);right:clamp(20px,3.8vw,52px);height:36px;padding:0 14px;font-size:12.5px;border:none;color:rgba(247,245,240,.94);background:rgba(14,16,21,.52);backdrop-filter:blur(26px) saturate(185%);-webkit-backdrop-filter:blur(26px) saturate(185%);box-shadow:inset 0 1px .5px rgba(255,255,255,.38),inset 0 -1px .5px rgba(255,255,255,.16),0 10px 28px rgba(0,0,0,.28)}
 .rest.locked:not(.compact) #windowMode:hover{background:rgba(26,30,38,.66)}
-.rest.locked:not(.compact):not(.waiting) .resting{top:clamp(22px,4vh,44px);right:clamp(20px,3.8vw,52px);left:auto;width:auto;transform:none;display:flex;flex-direction:column;align-items:flex-end;text-align:right;color:#f7f5f0;text-shadow:0 3px 22px rgba(0,0,0,.32);transition:color .4s ease}
-.native .rest.locked:not(.compact):not(.waiting) .resting{top:clamp(66px,9.4vh,88px)}
+.rest.locked:not(.compact):not(.waiting) .resting{top:clamp(66px,9.4vh,88px);right:clamp(20px,3.8vw,52px);left:auto;width:auto;transform:none;display:flex;flex-direction:column;align-items:flex-end;text-align:right;color:#f7f5f0;text-shadow:0 3px 22px rgba(0,0,0,.32);transition:color .4s ease}
 .rest.locked:not(.compact):not(.waiting) main[data-top-tone=bright] .resting{color:#141922;text-shadow:0 2px 18px rgba(255,255,255,.72)}
 .rest.locked:not(.compact):not(.waiting) .resting .lessonMark,.rest.locked:not(.compact):not(.waiting) .resting h1{display:none}
 .rest.locked:not(.compact):not(.waiting) #restClock{font:300 clamp(54px,8.2vw,104px)/.94 "SF Pro Display","Segoe UI Light",-apple-system,BlinkMacSystemFont,sans-serif;font-variant-numeric:tabular-nums lining-nums;letter-spacing:-.045em;margin:0}
@@ -260,9 +260,10 @@ dialog .autoPause{padding:2px 9px;background:#ffffff08;border-color:#ffffff12}.a
   .rest.locked:not(.compact) footer p{display:none}
 }
 @media(max-width:520px){
-  .rest.locked:not(.compact) header{left:14px;top:14px;padding:0 10px;font-size:11px}
-  .rest.locked:not(.compact) #windowMode{right:14px;top:14px;padding:0 10px;font-size:11px}
-  .rest.locked:not(.compact):not(.waiting) .resting{right:16px;top:62px}
+  .rest.locked:not(.compact):not(.waiting) header{left:auto;right:14px;top:14px;height:32px;padding:0 10px;font-size:11px}
+  .rest.locked:not(.compact):not(.waiting) main:has(#windowMode) header{right:calc(14px + var(--mode-w,68px) + 6px)}
+  .rest.locked:not(.compact) #windowMode{right:14px;top:14px;height:32px;padding:0 10px;font-size:11px}
+  .rest.locked:not(.compact):not(.waiting) .resting{right:16px;top:58px}
   .rest.locked:not(.compact):not(.waiting) #restClock{font-size:52px}
   .rest.locked:not(.compact) .rest-plaque{left:16px;right:16px;bottom:92px;padding:6px 10px 6px 12px;margin:0}
   .rest.locked:not(.compact) .scenery-sheet{left:14px;right:14px;width:auto;bottom:84px;padding:16px 18px}

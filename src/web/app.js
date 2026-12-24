@@ -1370,6 +1370,12 @@ function resumeBreak(sleepDuration) {
 function footViewport() {
   return session.compact?'0 8 400 170':'0 0 400 310'
 }
+function syncModeWidth() {
+  const control=byId('windowMode')
+  if (!control) return
+  const width=Math.ceil(control.getBoundingClientRect().width)
+  if (width>0) app.style.setProperty('--mode-w',`${width}px`)
+}
 function showWindowMode() {
   const compact=session.compact
   document.body.classList.toggle('compact',compact)
@@ -1377,6 +1383,7 @@ function showWindowMode() {
   const control=byId('windowMode')
   control.title=compact?'恢复全屏遮罩 (P)':'切到右下角小窗 (P)'
   control.innerHTML=icon(compact?'expand':'compact')+(compact?'全屏':'小窗')
+  syncModeWidth()
 }
 function breakSnoozeSecond() {
   return prefs.snooze===1?5:prefs.snooze
@@ -1463,6 +1470,7 @@ function start(kind,switching=false,limitOverride=null,adHoc=false) {
   app.querySelector('footer').setAttribute('aria-label','训练控制')
   if (bridge) {
     app.insertAdjacentHTML('beforeend','<button id="windowMode" data-act="windowMode" aria-keyshortcuts="P"></button>')
+    if (typeof ResizeObserver==='function') new ResizeObserver(syncModeWidth).observe(byId('windowMode'))
     showWindowMode()
   }
   if (!switching) send('lock',{compact})
@@ -1656,6 +1664,7 @@ function prepareScene(scene) {
     document.body.classList.remove(kind)
     document.body.classList.add('rest')
     app.dataset.kind='rest'
+    syncModeWidth()
     session.alternate=null
     byId('breakLeft').hidden=true
     const head=app.querySelector('header')
