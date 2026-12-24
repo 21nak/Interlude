@@ -16,7 +16,7 @@ final class Curtain: NSWindow {
 
 final class Player: WKWebView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        if let curtain = window as? Curtain, curtain.level == .floating { return true }
+        if window is Curtain { return true }
         return super.acceptsFirstMouse(for: event)
     }
 
@@ -1742,19 +1742,19 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         verifyAnimateExit = true
         verifyReducedMotionOverride = false
         cover(compact: false)
-        precondition(locked && !curtains.isEmpty && player.window === curtains.first)
+        precondition(locked && !curtains.isEmpty && player.window === curtains.first && player.acceptsFirstMouse(for: nil))
         uncover(animated: true)
         precondition(!locked && curtains.isEmpty && !exitingCurtains.isEmpty)
         precondition(exitingCurtains.allSatisfy { $0.ignoresMouseEvents })
         precondition(abs(lastExitDuration - 0.44) < 0.001)
         // Interrupt mid-flight via cover() -> zero leftover exitingCurtains, player seamlessly re-hosted
         cover(compact: false)
-        precondition(locked && exitingCurtains.isEmpty && curtains.count == NSScreen.screens.count && player.window === curtains.first)
+        precondition(locked && exitingCurtains.isEmpty && curtains.count == NSScreen.screens.count && player.window === curtains.first && player.acceptsFirstMouse(for: nil))
 
         // 2. Animated compact exit (0.28s) + interrupt mid-flight via finishPendingUncover / showMain path
         uncover(animated: false)
         cover(compact: true)
-        precondition(locked && compact && curtains.count == 1)
+        precondition(locked && compact && curtains.count == 1 && player.acceptsFirstMouse(for: nil))
         uncover(animated: true)
         precondition(!locked && !exitingCurtains.isEmpty && exitingCurtains[0].ignoresMouseEvents)
         precondition(abs(lastExitDuration - 0.28) < 0.001)

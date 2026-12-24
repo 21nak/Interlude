@@ -713,11 +713,11 @@ function settings() {
     <div id="tabTempo" class="sheet" hidden>
       <div class="group">${picker('speed','勾脚速度','%')}<label class="row">远眺时跟随呼吸节奏<input type="checkbox" id="guided" ${prefs.guided?'checked':''}></label></div>
       <div class="group">
-        <label class="row">防误触退出（3 秒冷却 + 双击 Esc）<input type="checkbox" id="exitGuard" ${prefs.exitGuard?'checked':''}></label>
+        <label class="row">防误触退出（双击 Esc）<input type="checkbox" id="exitGuard" ${prefs.exitGuard?'checked':''}></label>
         ${bridge?`<label class="row"><span class="line">全局快捷键<span class="dim">⌃⌥I / B / P</span></span><input type="checkbox" id="globalHotkeys" ${prefs.globalHotkeys?'checked':''}></label>
         <label class="row">录屏或共享时隐藏浮窗<input type="checkbox" id="hideInScreenCapture" ${prefs.hideInScreenCapture?'checked':''}></label>`:''}
       </div>
-      <p class="hint">常规勾脚 100 拍，休息设为 1 分钟时改练前 50 拍；防误触退出关闭后支持单按立即退出。</p>
+      <p class="hint">常规勾脚 100 拍，休息 1 分钟改练前 50 拍；关闭防误触后支持单按 Esc 退出。</p>
     </div>
     <div id="tabHours" class="sheet" hidden><div class="group"><label class="row">限定提醒时段<input type="checkbox" id="limited" ${prefs.hours.enabled?'checked':''}></label>
     <label class="row">开始<input type="time" id="fromHour" value="${prefs.hours.start}"></label><label class="row">结束<input type="time" id="toHour" value="${prefs.hours.end}"></label><label class="row">仅周一至周五<input type="checkbox" id="weekdays" ${prefs.hours.weekdays?'checked':''}></label></div><p class="hint">支持跨午夜，按开始日计算。时段外仍可手动训练。</p></div>
@@ -1385,22 +1385,6 @@ function showWindowMode() {
 function breakSnoozeSecond() {
   return prefs.snooze===1?5:prefs.snooze
 }
-function syncExitGuard(seconds=elapsedSeconds()) {
-  if (!session) return
-  const skipBtn=app.querySelector('footer [data-act=skip]')
-  const label=byId('skipLabel')
-  if (!skipBtn || !label) return
-  const guarded=prefs.exitGuard && session.scene!=='waiting' && !session.guardPassed && seconds<3
-  if (seconds>=3) session.guardPassed=true
-  if (guarded) {
-    const left=Math.ceil(3-seconds)
-    skipBtn.disabled=true
-    label.textContent=`${session.compact?'结束':'提前结束'} (${left})`
-  } else {
-    skipBtn.disabled=false
-    label.textContent=session.scene==='rest'?'提前结束休息':'跳过休息'
-  }
-}
 function clearEscHint() {
   if (!session) return
   clearTimeout(session.escTimer)
@@ -1455,8 +1439,7 @@ function start(kind,switching=false,limitOverride=null,adHoc=false) {
   if (prefs.sound) audioReady()
   const compact=!!bridge && (session?.compact??prefs.compact)
   const secondSnooze=breakSnoozeSecond()
-  const guardPassed=session ? (session.guardPassed || elapsedSeconds()>=3) : false
-  session={kind,compact,adHoc:isAdHoc,guardPassed,start:performance.now(),limit,completed:false,paused:null,phase:null,scene:null,last:-1,music:soundtrack(kind),previous,escArmUntil:0,escTimer:0}
+  session={kind,compact,adHoc:isAdHoc,start:performance.now(),limit,completed:false,paused:null,phase:null,scene:null,last:-1,music:soundtrack(kind),previous,escArmUntil:0,escTimer:0}
   document.body.className=`locked ${kind}`
   if (!switching && !reducedMotion.matches) {
     document.body.classList.add('entering')
@@ -1481,7 +1464,6 @@ function start(kind,switching=false,limitOverride=null,adHoc=false) {
     app.insertAdjacentHTML('beforeend','<button id="windowMode" data-act="windowMode" aria-keyshortcuts="P"></button>')
     showWindowMode()
   }
-  syncExitGuard(0)
   if (!switching) send('lock',{compact})
   animate()
 }
@@ -1622,7 +1604,6 @@ function prepareScene(scene) {
     const secondSnooze=breakSnoozeSecond()
     app.querySelector('footer').innerHTML=`<div class="escHint" id="escHint" role="status" hidden>再按一次 Esc 退出</div><div class="actions"><button data-act="skip">${icon('skip')}<span id="skipLabel">提前结束休息</span></button><button data-act="later1" ${held!==null?'hidden':''}>+1 分</button><button data-act="later" ${held!==null?'hidden':''}>+${secondSnooze} 分</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p><kbd>空格</kbd> <span id="keyPause">暂停</span>　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>→</kbd> 换图　<kbd>Esc</kbd> ${prefs.exitGuard?'双击退出':'退出'}</p>`
     app.querySelector('footer .actions').insertAdjacentHTML('beforeend',button('scenery','scenery','换一张风景'))
-    syncExitGuard()
   } else if (kind==='eye') {
     target.className='message horizon'
     target.innerHTML=`<h1>看向远方</h1><p id="eyetip"></p><div class="breathDial"><div id="breathRing"></div>
@@ -1670,7 +1651,6 @@ function render() {
   const duration=durationFor(kind)
   const elapsed=Math.max(0,seconds-3)
   const remainingBreak=session.limit-seconds
-  syncExitGuard(seconds)
   if (elapsed>=duration) completeLesson()
   if (remainingBreak<=0) return waitForReturn()
   scheduleMusic(seconds)
@@ -1882,10 +1862,7 @@ function act(action,control) {
   if (action==='later' && !session) return declineNotice(deadline)
   if (action==='later1' && session) return finish('later',1)
   if (action==='later' && session) return finish('later',breakSnoozeSecond())
-  if (action==='skip') {
-    if (session && prefs.exitGuard && session.scene!=='waiting' && !session.guardPassed && elapsedSeconds()<3) return
-    return finish('skip')
-  }
+  if (action==='skip') return finish('skip')
   if (session) {
     if (action==='scenery' && session.scene==='rest') changeLandscape()
     if (action==='windowMode' && bridge) {

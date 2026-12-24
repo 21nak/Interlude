@@ -1310,16 +1310,27 @@ scenario('#1/#2/#3/#4/#7/#9 批量体验优化：打字暂缓、录屏暂停、�
   assert.deepEqual(recRes.autoSkipped,[null,356,0,'recording'])
   assert.equal(recRes.after,356)
 
-  // #3 In-break multi-tier snooze (+1 / +5 & custom +10) + 3s skip guard + double-Esc + zero-friction waiting + exitGuard off
+  // #3 In-break multi-tier snooze (+1 / +5 & custom +10) + single-click skip button at t=0s + double-Esc guard + zero-friction waiting + exitGuard off
   await inspect(()=>{prefs.sound=false;prefs.snooze=5;prefs.exitGuard=true;deadline=Date.now()+600000;start('eye')})
-  assert.equal(await page.locator('[data-act=skip]').isDisabled(),true)
-  assert.match(await page.locator('[data-act=skip]').innerText(),/提前结束 \(3\)/)
+  assert.equal(await page.locator('[data-act=skip]').isDisabled(),false)
+  assert.equal(await page.locator('[data-act=skip]').innerText(),'跳过休息')
   assert.equal(await page.locator('[data-act=later1]').isDisabled(),false)
   assert.equal(await page.locator('[data-act=later]').isDisabled(),false)
+  // Single click on skip button exits immediately even at t=0s with exitGuard=true
+  await click('skip')
+  assert.equal(await inspect(()=>!session),true)
+  // Free rest skip button also exits on single click
+  await inspect(()=>{start('eye')});await seek(40)
+  assert.equal(await page.locator('[data-act=skip]').isDisabled(),false)
+  assert.equal(await page.locator('[data-act=skip]').innerText(),'提前结束休息')
+  await click('skip')
+  assert.equal(await inspect(()=>!session),true)
+  // Multi-tier +1 snooze button
+  await inspect(()=>{start('eye')})
   await click('later1')
   assert.equal(await inspect(()=>!session && remaining()===60),true)
 
-  // Double-Esc guard
+  // Double-Esc guard remains active when exitGuard=true
   await inspect(()=>{prefs.snooze=10;start('eye')})
   assert.equal(await page.locator('[data-act=later]').innerText(),'+10 分')
   await page.keyboard.press('Escape')
@@ -1333,7 +1344,7 @@ scenario('#1/#2/#3/#4/#7/#9 批量体验优化：打字暂缓、录屏暂停、�
   await page.keyboard.press('Escape')
   assert.equal(await inspect(()=>!session),true)
 
-  // Turning exitGuard OFF restores immediate single-click & single-Esc exit at 0s
+  // Turning exitGuard OFF restores immediate single-Esc exit
   await click('settings');await click('tabTempo');await page.uncheck('#exitGuard');await click('save')
   await inspect(()=>start('eye'))
   assert.equal(await page.locator('[data-act=skip]').isDisabled(),false)
