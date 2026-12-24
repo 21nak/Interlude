@@ -115,9 +115,10 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var lastCall = Date.distantPast
     private var paused = false
     private var waitingSince: TimeInterval?
+    private var waitingDetailOpen = false
     private var inputAfterWake: TimeInterval = 0
     private var secondaryStatus: String {
-        waitingSince == nil ? (secondary.first?.hasPhoto == true ? lastText : "间奏 · 休息中     " + lastText) : "休息结束 · 移动鼠标或按任意键返回"
+        waitingSince == nil ? (secondary.first?.hasPhoto == true ? lastText : "间奏 · 休息中     " + lastText) : "休息结束 · 点击空白处或按任意键返回"
     }
     private var previewStep = 0
     private let toast = NSPanel(contentRect: NSRect(origin: .zero, size: NoticeCardHostView.panelSize), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
@@ -1002,7 +1003,11 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         if locked {
             updateMenuIcon(paused ? .paused : .focus)
             if waitingSince != nil {
-                if !verifying { checkRestInput(at: ProcessInfo.processInfo.systemUptime, inactive: PauseReason.inactiveSeconds) }
+                if !verifying && !waitingDetailOpen {
+                    let onPrimaryFullscreen = !compact && (curtains.first?.frame.contains(NSEvent.mouseLocation) == true)
+                    let inactive = onPrimaryFullscreen ? PauseReason.keyInactiveSeconds : PauseReason.actionInactiveSeconds
+                    checkRestInput(at: ProcessInfo.processInfo.systemUptime, inactive: inactive)
+                }
             } else if !paused && Date().timeIntervalSince(lastPulse) > 8 { skip() }
             return
         }
@@ -1263,6 +1268,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
 
     private func clearCurtains() {
         trainingDisplay = nil
+        waitingDetailOpen = false
         curtains.first?.contentView = nil
         curtains.forEach { $0.orderOut(nil) }
         curtains.removeAll()
@@ -1312,6 +1318,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         guard locked else { return }
         locked = false
         waitingSince = nil
+        waitingDetailOpen = false
         inputAfterWake = 0
         let wasCompact = compact
         compact = false
@@ -1488,6 +1495,12 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             waitingSince = ProcessInfo.processInfo.systemUptime
             display("休息结束")
             secondary.forEach { $0.setWaiting(true); $0.countdown.stringValue = secondaryStatus }
+        case "waitingInspect" where locked:
+            let open = data["open"] as? Bool ?? false
+            waitingDetailOpen = open
+            if !open && waitingSince != nil {
+                waitingSince = ProcessInfo.processInfo.systemUptime
+            }
         case "unlock":
             if locked {
                 uncover(animated: data["animated"] as? Bool ?? true)

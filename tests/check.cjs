@@ -715,7 +715,7 @@ scenario('休息总时长单独保存，取消及非法输入不影响当前专�
   assert.deepEqual(await inspect(()=>[prefs.breakMinutes,prefs.minutes,deadline]),[7,25,before])
   await click('eye');assert.equal(await inspect(()=>session.limit),420)
 })
-scenario('五分钟含准备和远眺，时间到后保留壁纸，移动鼠标才开始专注',async({inspect,click,seek,page})=>{
+scenario('五分钟含准备和远眺，时间到后保留壁纸，移动鼠标不误退，点击空白处才开始专注',async({inspect,click,seek,page})=>{
   await click('eye');await seek(22.2)
   assert.equal(await inspect(()=>session.scene),'active')
   await seek(23.1)
@@ -729,9 +729,11 @@ scenario('五分钟含准备和远眺，时间到后保留壁纸，移动鼠标�
   await inspect(()=>{window.wallpaper=session.photo})
   await seek(300.01)
   assert.deepEqual(await inspect(()=>[session?.scene,wallpaper.isConnected,!!byId('restClock'),localStorage.getItem(timerKey)]),['waiting',true,false,null])
-  assert.match(await page.locator('#scene').innerText(),/休息结束.*移动鼠标.*按任意键/s)
+  assert.match(await page.locator('#scene').innerText(),/休息结束.*点击空白处.*按任意键/s)
   assert.equal(await page.locator('footer').isVisible(),false)
   await page.mouse.move(21,30)
+  assert.equal(await inspect(()=>session?.scene),'waiting')
+  await page.mouse.click(21,30)
   assert.deepEqual(await inspect(()=>[session,remaining(),today().length,next()]),[null,1500,1,'foot'])
 })
 scenario('等待期间不重复响铃、不启动专注，首次按键只负责退出，迟到的输入不影响下一轮',async({page,inspect,seek})=>{
@@ -800,6 +802,8 @@ scenario('休息结束再锁屏，解锁按键和鼠标余动不收起原图，�
   await inspect(()=>{window.stamp+=2000;tick(true)})
   assert.equal(await inspect(()=>session?.scene),'waiting')
   await page.mouse.move(23,30)
+  assert.equal(await inspect(()=>session?.scene),'waiting')
+  await page.mouse.click(23,30)
   assert.deepEqual(await inspect(()=>[session,remaining(),bells,events.filter(command=>command==='unlock').length]),[null,1500,1,1])
 })
 scenario('小窗锁屏期间自由休息继续计时，跨过结束点只保留壁纸，不补响铃或提醒',async({page,inspect,seek})=>{
@@ -1066,11 +1070,14 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
     const headerBox=app.querySelector('header').getBoundingClientRect()
     const clockBox=byId('restClock').getBoundingClientRect()
     const plaqueBox=byId('sceneryPlaque').getBoundingClientRect()
+    const exploreBox=app.querySelector('.rest-explore').getBoundingClientRect()
     const dockBox=app.querySelector('footer').getBoundingClientRect()
     return {
       title:byId('sceneryTitle').textContent,
       region:byId('sceneryRegionText').textContent,
       coords:byId('sceneryCoords').textContent,
+      factsCount:byId('sceneryFacts').children.length,
+      exploreHeight:exploreBox.height,
       intro:byId('sceneryIntro').textContent,
       verified:byId('sceneryPlaque').dataset.verified,
       topTone:app.dataset.topTone,
@@ -1083,6 +1090,8 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
   assert.equal(verifiedState.title,'布莱埃斯湖')
   assert.equal(verifiedState.region,'意大利南蒂罗尔')
   assert.match(verifiedState.coords,/46\.69°N/)
+  assert.ok(verifiedState.factsCount>=2)
+  assert.ok(verifiedState.exploreHeight>=28)
   assert.ok(verifiedState.intro.length>=12)
   assert.equal(verifiedState.verified,'true')
   assert.equal(verifiedState.headerTopRight,true)
@@ -1141,7 +1150,11 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
   await page.setViewportSize({width:1440,height:900})
   await page.addInitScript(()=>{
     window.extCalls=[]
-    window.webkit={messageHandlers:{interlude:{postMessage:m=>{if(m.command==='openExternal')window.extCalls.push(m)}}}}
+    window.inspectCalls=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:m=>{
+      if(m.command==='openExternal')window.extCalls.push(m)
+      if(m.command==='waitingInspect')window.inspectCalls.push(m.open)
+    }}}}
   })
   await page.reload()
   await inspect(()=>{window.seq=['scenery/morning-01.webp'];nextLandscape=()=>window.seq.shift()||'scenery/morning-01.webp';prefs.sound=false;start('eye')})
@@ -1179,6 +1192,29 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
   assert.match(ext[0].url,/^https:\/\/zh\.wikipedia\.org\/wiki\//)
   assert.equal(ext[0].exitRest,true)
   assert.equal(await inspect(()=>!session),true)
+
+  // Verify waiting (post-break) screen keeps plaque & detail sheet interactive and ignores passive mouse move
+  await inspect(()=>{window.extCalls.length=0;window.inspectCalls.length=0;window.seq=['scenery/night-02.webp'];nextLandscape=()=>window.seq.shift()||'scenery/night-02.webp';prefs.sound=false;start('eye')})
+  await seek(301)
+  await page.waitForSelector('img[src="scenery/night-02.webp"]')
+  await page.mouse.move(700,450)
+  const waitingReady=await inspect(()=>{
+    const explore=app.querySelector('.rest-explore').getBoundingClientRect()
+    return {scene:session?.scene,exploreVisible:explore.width>0 && explore.height>=28,title:byId('sceneryTitle').textContent}
+  })
+  assert.deepEqual(waitingReady,{scene:'waiting',exploreVisible:true,title:'特罗姆瑟'})
+  await click('sceneryDetail')
+  assert.deepEqual(await inspect(()=>[session?.scene,!byId('scenerySheet').hidden,window.inspectCalls.at(-1)]),['waiting',true,true])
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await inspect(()=>[session?.scene,byId('scenerySheet').hidden,window.inspectCalls.at(-1)]),['waiting',true,false])
+  await click('sceneryDetail')
+  assert.equal(await inspect(()=>!byId('scenerySheet').hidden),true)
+  await page.mouse.click(720,200)
+  assert.deepEqual(await inspect(()=>[session?.scene,byId('scenerySheet').hidden]),['waiting',true])
+  await page.waitForTimeout(320)
+  await click('sceneryDetail')
+  await click('openSceneryWiki')
+  assert.deepEqual(await inspect(()=>[!session,window.extCalls.length,/^https:\/\/zh\.wikipedia\.org\/wiki\//.test(window.extCalls[0]?.url || '')]),[true,1,true])
 })
 scenario('V8 快提醒液态玻璃、水滴与站立真实形态变化、设置行悬停同步与减弱动态',async({page,inspect,click})=>{
   await page.setViewportSize({width:960,height:640})

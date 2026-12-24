@@ -501,7 +501,7 @@ function dialog(title,content) {
 function help() {
   dialog('使用指南',`<div class="guidebook">
     <strong>到点会发生什么？</strong>
-    <p>${bridge?`默认${prefs.compact?'右下角小窗':'全屏遮罩'}，按 P 切换本轮显示。`:'网页版仅覆盖当前页。'}休息共 ${prefs.breakMinutes} 分钟，含准备、训练和自由休息。到点保留壁纸，移动鼠标或按任意键后再开始专注。遮罩不提供密码保护。</p>
+    <p>${bridge?`默认${prefs.compact?'右下角小窗':'全屏遮罩'}，按 P 切换本轮显示。`:'网页版仅覆盖当前页。'}休息共 ${prefs.breakMinutes} 分钟，含准备、训练和自由休息。到点保留壁纸，点击空白处或按任意键后再开始专注。遮罩不提供密码保护。</p>
     <strong>怎么换练或退出？</strong>
     <p>空格暂停，M 静音，N 换练，Esc 返回。${windowsHost?'右键托盘图标可退出。':bridge?'右键菜单栏图标可退出。':''}不适就停。</p>
     <strong>记录会保存在哪里？</strong>
@@ -1554,19 +1554,25 @@ function syncScenerySheet(source) {
   if (srcBtn) srcBtn.hidden=!meta.sourceUrl
 }
 function openScenerySheet() {
-  if (!session || session.scene!=='rest' || session.compact) return
+  if (!session || (session.scene!=='rest' && session.scene!=='waiting') || session.compact) return
   const sheet=byId('scenerySheet')
   const plaque=byId('sceneryPlaque')
   if (!sheet || !plaque) return
   syncScenerySheet(plaque.dataset.photo || '')
   sheet.hidden=false
   plaque.classList.add('is-dim')
+  if (bridge && session.scene==='waiting') send('waitingInspect',{open:true})
 }
 function closeScenerySheet() {
   const sheet=byId('scenerySheet')
   const plaque=byId('sceneryPlaque')
+  const wasOpen=!!(sheet && !sheet.hidden)
   if (sheet) sheet.hidden=true
   if (plaque) plaque.classList.remove('is-dim')
+  if (wasOpen && session) {
+    session.sheetClosedAt=performance.now()
+    if (bridge && session.scene==='waiting') send('waitingInspect',{open:false})
+  }
 }
 function openSceneryExternal(field) {
   const photo=byId('scenerySheet')?.dataset.photo || byId('sceneryPlaque')?.dataset.photo
@@ -1577,7 +1583,7 @@ function openSceneryExternal(field) {
   if (bridge) {
     closeScenerySheet()
     send('openExternal',{url,exitRest:true})
-    finish('skip')
+    finish(session?.scene==='waiting'?'done':'skip')
   } else {
     window.open(url,'_blank','noopener,noreferrer')
   }
@@ -1598,6 +1604,12 @@ function applySceneryPlaque(source) {
   if (coordEl) {
     coordEl.textContent=coordStr?`· ${coordStr}`:''
     coordEl.hidden=!coordStr
+  }
+  const factsEl=byId('sceneryFacts')
+  if (factsEl) {
+    const facts=meta.facts || []
+    factsEl.innerHTML=facts.map(f=>`<span>${f}</span>`).join('')
+    factsEl.hidden=!facts.length
   }
   byId('sceneryIntro').textContent=meta.intro || ''
   byId('sceneryCredit').textContent=meta.photographer?`摄影 · ${meta.photographer}`:''
@@ -1677,7 +1689,7 @@ function prepareScene(scene) {
       <p>慢下来，享受这段间奏</p>`
     app.insertAdjacentHTML('afterbegin',valley)
     if (!byId('sceneryPlaque')) {
-      app.insertAdjacentHTML('beforeend',`<aside class="rest-plaque" id="sceneryPlaque" data-act="sceneryDetail" data-verified="false" hidden aria-label="壁纸地点信息，点击查看详情"><h2 class="rest-place" id="sceneryTitle"></h2><div class="rest-region"><svg class="rest-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sceneryRegionText"></span><span class="rest-coords" id="sceneryCoords" hidden></span></div><p class="rest-intro" id="sceneryIntro"></p><div class="rest-meta-row"><div class="rest-credit" id="sceneryCredit"></div><button type="button" class="rest-explore" data-act="sceneryDetail">深入了解 ↗</button></div></aside><section class="scenery-sheet" id="scenerySheet" role="dialog" aria-label="地点详情" hidden><div class="sheet-head"><div><h2 class="sheet-title" id="sheetTitle"></h2><div class="sheet-region"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sheetRegionText"></span></div></div><button type="button" class="sheet-close" data-act="closeScenerySheet" aria-label="关闭地点详情">✕</button></div><div class="sheet-facts" id="sheetFacts"></div><p class="sheet-detail" id="sheetDetail"></p><div class="sheet-credit" id="sheetCredit"></div><div class="sheet-actions"><button type="button" class="sheet-btn primary" id="sheetWikiBtn" data-act="openSceneryWiki">维基百科 · 深入了解 ↗</button><button type="button" class="sheet-btn" id="sheetMapBtn" data-act="openSceneryMap">Apple 地图 ↗</button><button type="button" class="sheet-btn" id="sheetSourceBtn" data-act="openScenerySource">查看原图 ↗</button></div></section>`)
+      app.insertAdjacentHTML('beforeend',`<aside class="rest-plaque" id="sceneryPlaque" data-act="sceneryDetail" data-verified="false" hidden aria-label="壁纸地点信息，点击查看详情"><h2 class="rest-place" id="sceneryTitle"></h2><div class="rest-region"><svg class="rest-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sceneryRegionText"></span><span class="rest-coords" id="sceneryCoords" hidden></span></div><div class="rest-facts" id="sceneryFacts" hidden></div><p class="rest-intro" id="sceneryIntro"></p><div class="rest-meta-row"><button type="button" class="rest-explore" data-act="sceneryDetail">查看地点详情与跳转 ↗</button><div class="rest-credit" id="sceneryCredit"></div></div></aside><section class="scenery-sheet" id="scenerySheet" role="dialog" aria-label="地点详情" hidden><div class="sheet-head"><div><h2 class="sheet-title" id="sheetTitle"></h2><div class="sheet-region"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sheetRegionText"></span></div></div><button type="button" class="sheet-close" data-act="closeScenerySheet" aria-label="关闭地点详情">✕</button></div><div class="sheet-facts" id="sheetFacts"></div><p class="sheet-detail" id="sheetDetail"></p><div class="sheet-credit" id="sheetCredit"></div><div class="sheet-actions"><button type="button" class="sheet-btn primary" id="sheetWikiBtn" data-act="openSceneryWiki">维基百科 · 深入了解 ↗</button><button type="button" class="sheet-btn" id="sheetMapBtn" data-act="openSceneryMap">Apple 地图 ↗</button><button type="button" class="sheet-btn" id="sheetSourceBtn" data-act="openScenerySource">查看原图 ↗</button></div></section>`)
     }
     const secondSnooze=breakSnoozeSecond()
     app.querySelector('footer').innerHTML=`<div class="escHint" id="escHint" role="status" hidden>再按一次 Esc 退出</div><div class="actions"><button data-act="skip">${icon('skip')}<span id="skipLabel">提前结束休息</span></button><button data-act="later1" ${held!==null?'hidden':''}>+1 分</button><button data-act="later" ${held!==null?'hidden':''}>+${secondSnooze} 分</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p><kbd>空格</kbd> <span id="keyPause">暂停</span>　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>→</kbd> 换图　<kbd>Esc</kbd> ${prefs.exitGuard?'双击退出':'退出'}</p>`
@@ -1699,7 +1711,6 @@ function prepareScene(scene) {
 }
 function waitForReturn(ring=true) {
   prepareScene('rest')
-  closeScenerySheet()
   if (!session.photo) changeLandscape()
   session.scene='waiting'
   cancelAnimationFrame(frame)
@@ -1709,15 +1720,35 @@ function waitForReturn(ring=true) {
   document.body.classList.add('waiting')
   document.title='间奏 · 休息结束'
   byId('paused').hidden=true
-  byId('scene').innerHTML='<div role="status"><h1>休息结束</h1><p>移动鼠标或按任意键返回</p></div>'
+  byId('scene').innerHTML='<div role="status"><h1>休息结束</h1><p>点击空白处或按任意键返回</p></div>'
   session.returnInput=new AbortController()
-  for (const type of ['pointermove','pointerdown','wheel','keydown','click']) {
+  for (const type of ['pointerdown','wheel','keydown','click']) {
     document.addEventListener(type,returnFromRest,{capture:true,passive:false,signal:session.returnInput.signal})
   }
   send('awaitInput')
+  const sheet=byId('scenerySheet')
+  if (bridge && sheet && !sheet.hidden) send('waitingInspect',{open:true})
 }
 function returnFromRest(event) {
   if (session?.scene!=='waiting' || event?.isTrusted===false) return
+  const sheet=byId('scenerySheet')
+  const sheetOpen=!!(sheet && !sheet.hidden)
+  if (event) {
+    const target=event.target instanceof Element?event.target:null
+    if (target?.closest('#scenerySheet,#sceneryPlaque')) return
+    if (event.type==='click' && performance.now()-(session.sheetClosedAt || 0)<300) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      return
+    }
+    if (sheetOpen) {
+      if (event.type==='keydown' && event.code!=='Escape') return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      closeScenerySheet()
+      return
+    }
+  }
   event?.preventDefault()
   event?.stopImmediatePropagation()
   if (pauseReason==='sleep' || (event && performance.now()<session.inputAfter)) return
@@ -1923,6 +1954,11 @@ function act(action,control) {
   if (session && pauseReason==='sleep') return
   if (session?.scene==='waiting') {
     if (action==='skip') returnFromRest()
+    else if (action==='sceneryDetail') openScenerySheet()
+    else if (action==='closeScenerySheet') closeScenerySheet()
+    else if (action==='openSceneryWiki') openSceneryExternal('wikiUrl')
+    else if (action==='openSceneryMap') openSceneryExternal('mapUrl')
+    else if (action==='openScenerySource') openSceneryExternal('sourceUrl')
     return
   }
   if (action==='sound') {
@@ -1944,7 +1980,7 @@ function act(action,control) {
   if (action==='skip') return finish('skip')
   if (session) {
     if (action==='scenery' && session.scene==='rest') changeLandscape()
-    if (action==='sceneryDetail' && session.scene==='rest') openScenerySheet()
+    if (action==='sceneryDetail' && (session.scene==='rest' || session.scene==='waiting')) openScenerySheet()
     if (action==='closeScenerySheet') closeScenerySheet()
     if (action==='openSceneryWiki') openSceneryExternal('wikiUrl')
     if (action==='openSceneryMap') openSceneryExternal('mapUrl')

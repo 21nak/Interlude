@@ -204,12 +204,14 @@ dialog .autoPause{padding:2px 9px;background:#ffffff08;border-color:#ffffff12}.a
 .rest-region svg{width:12px;height:12px;opacity:.9;flex:none}
 .rest-plaque[data-verified=false] .rest-pin{display:none}
 .rest-coords{font-family:"SF Pro Text",-apple-system,sans-serif;font-variant-numeric:tabular-nums;font-size:11px;letter-spacing:.03em;opacity:.76}
-.rest-intro{margin:8px 0 0;font-size:13.5px;line-height:1.62;color:rgba(247,245,240,.92);text-shadow:0 1px 12px rgba(0,0,0,.54)}
-.rest-meta-row{margin-top:9px;display:flex;align-items:center;flex-wrap:wrap;gap:10px}
-.rest-credit{font-size:11px;letter-spacing:.05em;color:rgba(247,245,240,.76);text-shadow:0 1px 10px rgba(0,0,0,.62)}
+.rest-facts{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}
+.rest-facts span{padding:3px 9px;border-radius:999px;font-size:11px;font-weight:500;letter-spacing:.02em;font-variant-numeric:tabular-nums;color:rgba(250,249,246,.90);background:rgba(14,16,21,.44);backdrop-filter:blur(16px) saturate(170%);-webkit-backdrop-filter:blur(16px) saturate(170%);box-shadow:inset 0 1px .5px rgba(255,255,255,.28),0 2px 8px rgba(0,0,0,.18)}
+.rest-intro{margin:9px 0 0;font-size:13.5px;line-height:1.62;color:rgba(247,245,240,.92);text-shadow:0 1px 12px rgba(0,0,0,.54)}
+.rest-meta-row{margin-top:11px;display:flex;align-items:center;flex-wrap:wrap;gap:11px}
+.rest-credit{font-size:11px;letter-spacing:.05em;color:rgba(247,245,240,.72);text-shadow:0 1px 10px rgba(0,0,0,.62)}
 .rest-credit:empty{display:none}
-.rest-explore{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 11px;border:none;border-radius:999px;font-size:11.5px;font-weight:520;letter-spacing:.02em;color:rgba(252,251,248,.95);background:linear-gradient(180deg,rgba(255,255,255,.22) 0%,rgba(255,255,255,.11) 100%);backdrop-filter:blur(18px) saturate(175%);-webkit-backdrop-filter:blur(18px) saturate(175%);box-shadow:inset 0 1px .5px rgba(255,255,255,.42),inset 0 -1px .5px rgba(255,255,255,.10),0 4px 12px rgba(0,0,0,.24);cursor:pointer;transition:transform .14s cubic-bezier(.23,1,.32,1),background .16s ease}
-.rest-plaque:hover .rest-explore,.rest-explore:hover{background:linear-gradient(180deg,rgba(255,255,255,.32) 0%,rgba(255,255,255,.18) 100%)}
+.rest-explore{display:inline-flex;align-items:center;gap:5px;height:31px;padding:0 13px;border:none;border-radius:999px;font-size:12px;font-weight:550;letter-spacing:.02em;color:#fcfbf8;background:linear-gradient(180deg,rgba(255,255,255,.26) 0%,rgba(255,255,255,.13) 100%);backdrop-filter:blur(22px) saturate(185%);-webkit-backdrop-filter:blur(22px) saturate(185%);box-shadow:inset 0 1px .6px rgba(255,255,255,.48),inset 0 -1px .5px rgba(255,255,255,.12),0 6px 18px rgba(0,0,0,.28);cursor:pointer;transition:transform .14s cubic-bezier(.23,1,.32,1),background .16s ease}
+.rest-plaque:hover .rest-explore,.rest-explore:hover{background:linear-gradient(180deg,rgba(255,255,255,.36) 0%,rgba(255,255,255,.20) 100%)}
 .rest-explore:active{transform:scale(.96)}
 
 /* Anchored Apple Liquid Glass Wallpaper Detail Sheet */
@@ -232,8 +234,8 @@ dialog .autoPause{padding:2px 9px;background:#ffffff08;border-color:#ffffff12}.a
 .sheet-btn:active{transform:scale(.965)}
 .sheet-btn.primary{background:linear-gradient(180deg,rgba(255,255,255,.94) 0%,rgba(240,239,235,.88) 100%);color:#14171d;font-weight:600;box-shadow:inset 0 1px .5px #fff,0 4px 14px rgba(0,0,0,.22)}
 .sheet-btn.primary:hover{background:linear-gradient(180deg,#fff 0%,rgba(246,245,242,.95) 100%)}
-.waiting .rest-plaque,.compact .rest-plaque{pointer-events:none;cursor:default}
-.waiting .rest-explore,.compact .rest-explore,.waiting .scenery-sheet,.compact .scenery-sheet{display:none!important}
+.compact .rest-plaque{pointer-events:none;cursor:default}
+.compact .rest-explore,.compact .scenery-sheet,.compact.rest.locked .rest-facts{display:none!important}
 @media(prefers-reduced-motion:reduce){.scenery-sheet{animation:none}}
 .rest.locked:not(.compact):not(.waiting) footer{right:clamp(20px,3.8vw,52px);bottom:clamp(24px,4.2vh,48px);left:auto;width:auto;display:flex;flex-direction:column;align-items:flex-end;gap:9px}
 .waiting header,.waiting footer,.waiting #windowMode{display:none!important}
@@ -242,7 +244,6 @@ dialog .autoPause{padding:2px 9px;background:#ffffff08;border-color:#ffffff12}.a
 .rest.locked:not(.compact) footer button.round{padding:0;background:rgba(255,255,255,.08);box-shadow:none}
 .rest.locked:not(.compact) footer button:hover{background:rgba(255,255,255,.24)}
 .rest.locked:not(.compact) footer p{margin:0;font-size:11px;color:rgba(247,245,240,.84);text-shadow:0 1px 10px rgba(0,0,0,.66)}
-.waiting.locked:not(.compact) .rest-plaque{opacity:.86}
 .waiting.locked .resting{top:50%;left:0;right:0;width:100%;transform:translateY(-50%);display:grid;place-items:center;text-align:center;color:#faf8f4;text-shadow:0 2px 24px rgba(0,0,0,.62)}
 .compact.rest.locked .resting{top:42%}
 .compact.rest.locked .resting .lessonMark{font-size:11.5px;margin-bottom:6px}
@@ -266,6 +267,7 @@ dialog .autoPause{padding:2px 9px;background:#ffffff08;border-color:#ffffff12}.a
   .rest.locked:not(.compact):not(.waiting) .resting{right:16px;top:58px}
   .rest.locked:not(.compact):not(.waiting) #restClock{font-size:52px}
   .rest.locked:not(.compact) .rest-plaque{left:16px;right:16px;bottom:92px;padding:6px 10px 6px 12px;margin:0}
+  .rest.locked:not(.compact) .rest-facts{display:none}
   .rest.locked:not(.compact) .scenery-sheet{left:14px;right:14px;width:auto;bottom:84px;padding:16px 18px}
   .rest.locked:not(.compact) .rest-place{font-size:22px}
   .rest.locked:not(.compact) .rest-intro{font-size:12.5px}

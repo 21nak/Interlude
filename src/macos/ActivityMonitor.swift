@@ -21,6 +21,19 @@ enum PauseReason: String {
     static var inactiveSeconds: Double {
         CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
     }
+
+    static var keyInactiveSeconds: Double {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+    }
+
+    static var actionInactiveSeconds: Double {
+        min(
+            keyInactiveSeconds,
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown),
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseDown),
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .scrollWheel)
+        )
+    }
 }
 
 struct MeetingAudio: Sendable {
