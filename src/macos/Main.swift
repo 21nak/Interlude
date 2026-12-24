@@ -45,7 +45,18 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var main: NSWindow!
     private let panel = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 356, height: 468))
     private let meetingMonitor = MeetingMonitor()
+    private var detectScreenRecording = true
     private var detectMeetings = true
+    private var detectCamera = true
+    private var detectVideo = true
+    private var hideInScreenCapture = true
+    private var flowProtect = true
+    private var flowState = FlowProtectionState()
+    private var cursorCountdownEnabled = true
+    private var globalHotkeysEnabled = true
+    private var soundPack: SoundPack = .bowl
+    private var menuIconState: MenuIconState = .focus
+    private var ignoredActivityActive = false
     private var idleMinutes = 5
     private var pauseReason = PauseReason.none
     private var meetingName = ""
@@ -61,10 +72,10 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private let reminderDetail = NSTextField(labelWithString: "")
     private let reminderPulse = ReminderPulse(frame: NSRect(x: 16, y: 15, width: 28, height: 28))
     private let reminderDismiss = ReminderCheckOrb(frame: NSRect(x: 266, y: 17, width: 44, height: 44))
-    private lazy var chime: AVAudioPlayer? = {
-        guard let url = Bundle.main.url(forResource: "Chime", withExtension: "wav") else { return nil }
-        return try? AVAudioPlayer(contentsOf: url)
-    }()
+    private let cursorPill = CursorCountdownController()
+    private let returnToast = ReturnToastController()
+    private let hotkeys = GlobalHotkeys()
+    private let soundSynth = SoundSynthesizer()
     private static let screenLock = Notification.Name("com.apple.screenIsLocked")
     private static let wakeEvents: [Notification.Name: Notification.Name] = [
         NSWorkspace.willSleepNotification: NSWorkspace.didWakeNotification,
@@ -79,6 +90,13 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private var player: Player!
     private var curtains: [NSWindow] = []
     private var secondary: [RestBackdrop] = []
+    private var exitingCurtains: [NSWindow] = []
+    private var exitGeneration: UInt64 = 0
+    private var pendingRestoreMain = false
+    private var pendingExitWorkItem: DispatchWorkItem?
+    private var verifyAnimateExit = false
+    private var verifyReducedMotionOverride: Bool?
+    private var lastExitDuration: TimeInterval = 0
     private var landscapes: [String] = []
     private var landscapeCaptions: [SceneryCaption] = []
     private var trainingDisplay: CGDirectDisplayID?
@@ -98,12 +116,13 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         waitingSince == nil ? (secondary.first?.hasPhoto == true ? lastText : "间奏 · 休息中     " + lastText) : "休息结束 · 移动鼠标或按任意键返回"
     }
     private var previewStep = 0
-    private let toast = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 78), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
-    private let notice = NSTextField(labelWithString: "")
-    private let noticeDetail = NSTextField(labelWithString: "")
+    private let toast = NSPanel(contentRect: NSRect(origin: .zero, size: NoticeCardHostView.panelSize), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    private let noticeCard = NoticeCardHostView(frame: NSRect(origin: .zero, size: NoticeCardHostView.panelSize))
     private var noticeSeconds = 15
+    private var noticeLesson = "远眺放松"
+    private var noticeBreakMinutes = 5
+    private var noticeSnooze = 5
     private var nextFocus = 0
-    private let snoozeButton = NSButton()
     private let green = NSColor(srgbRed: 19/255, green: 23/255, blue: 37/255, alpha: 1)
     private var entry: URL { Bundle.main.url(forResource: "index", withExtension: "html")! }
 
@@ -121,6 +140,9 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         let configuration = WKWebViewConfiguration()
         configuration.mediaTypesRequiringUserActionForPlayback = []
         if verifying { configuration.websiteDataStore = .nonPersistent() }
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: "window.nativeExitTransition = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
         configuration.userContentController.add(self, name: "interlude")
         player = Player(frame: panel.bounds, configuration: configuration)
         player.underPageBackgroundColor = .clear
@@ -146,7 +168,15 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         main.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         configureNotice()
         configureReminder()
+        returnToast.onUndo = { [weak self] in
+            self?.player.evaluateJavaScript("undoSmartIdleReset()")
+        }
+        applyScreenCaptureStealth()
+        hotkeys.onAction = { [weak self] action in
+            self?.handleGlobalHotkey(action)
+        }
         if !verifying {
+            hotkeys.setEnabled(globalHotkeysEnabled)
             updates.didChange = { [weak self] in self?.syncUpdates() }
             updates.prepare = UpdateInstaller.prepare
             let iconName = "InterludeIcon"
@@ -177,7 +207,9 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 if event.keyCode == 13 && !self.locked { self.hidePanel(); return nil }
             }
             if self.locked && event.keyCode == 53 {
-                if self.pauseReason != .sleep && event.timestamp >= self.inputAfterWake { self.skip() }
+                if self.pauseReason != .sleep && event.timestamp >= self.inputAfterWake {
+                    self.player.evaluateJavaScript("handleEscape()")
+                }
                 return nil
             }
             return event
@@ -207,6 +239,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
 
     @objc private func showMain() {
         guard !verifying else { return }
+        if !exitingCurtains.isEmpty { finishPendingUncover(restoreMainIfNeeded: false) }
         NSApp.activate(ignoringOtherApps: true)
         if locked { curtains.first?.makeKeyAndOrderFront(nil); return }
         syncLoginItem()
@@ -224,16 +257,55 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        hotkeys.unregisterAll()
+        cursorPill.hide()
+    }
+
+    private func applyScreenCaptureStealth() {
+        let mode: NSWindow.SharingType = hideInScreenCapture ? .none : .readOnly
+        toast.sharingType = mode
+        reminder.sharingType = mode
+        returnToast.setHideInScreenCapture(hideInScreenCapture)
+        cursorPill.setHideInScreenCapture(hideInScreenCapture)
+    }
+
+    private func handleGlobalHotkey(_ action: GlobalHotkeys.Action) {
+        guard started else { return }
+        switch action {
+        case .togglePanel:
+            if locked { showMain() }
+            else if main.isVisible { hidePanel() }
+            else { showMain() }
+        case .toggleBreak:
+            flowState.reset()
+            hideNotice()
+            if locked { skip() }
+            else if pauseReason == .none && !mirroring {
+                player.evaluateJavaScript("startImmediateBreak()")
+            }
+        case .togglePause:
+            if !locked && pauseReason == .none && !mirroring && !outside {
+                hold()
+            }
+        }
+    }
+
     private func configureMenuButton(_ button: NSButton) {
-        let icon = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "间奏")
         button.title = ""
-        button.image = icon?.withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
+        button.image = MenuIconRenderer.icon(for: menuIconState)
         button.imagePosition = .imageOnly
         button.setAccessibilityLabel("间奏")
         button.toolTip = statusHint
         button.target = self
         button.action = #selector(menuClick)
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    }
+
+    private func updateMenuIcon(_ next: MenuIconState) {
+        guard next != menuIconState else { return }
+        menuIconState = next
+        status?.button?.image = MenuIconRenderer.icon(for: next)
     }
 
     private var statusHint: String {
@@ -243,7 +315,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
 
     private func installIfReady() {
         guard !relaunching, updates.state.automatic, let work = updates.pending,
-              !main.isVisible, !toast.isVisible, !reminder.isVisible, !locked, !mirroring, pauseReason != .meeting,
+              !main.isVisible, !toast.isVisible, !reminder.isVisible, !locked, !mirroring, !pauseReason.isMediaOrMeeting,
               deadline == 0 || deadline > Date().timeIntervalSince1970 * 1000 + Double(noticeSeconds + 15) * 1000 else { return }
         let target = Bundle.main.bundleURL
         guard UpdateInstaller.swap(work, target: target) else { updates.installFailed(); return }
@@ -345,20 +417,53 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             if main.isVisible { hidePanel() } else { showMain() }
             return
         }
+        status.menu = buildStatusMenu()
+        status.button?.performClick(nil)
+        status.menu = nil
+    }
+
+    private func buildStatusMenu() -> NSMenu {
         let menu = NSMenu()
-        func add(_ label: String, _ selector: Selector) {
-            let action = menu.addItem(withTitle: label, action: selector, keyEquivalent: "")
+        func add(_ label: String, _ selector: Selector, tag: Int = 0, to targetMenu: NSMenu? = nil) {
+            let m = targetMenu ?? menu
+            let action = m.addItem(withTitle: label, action: selector, keyEquivalent: "")
             action.target = self
+            action.tag = tag
         }
         menu.addItem(withTitle: "间奏 · Interlude \(version)", action: nil, keyEquivalent: "")
         add("打开间奏", #selector(showMain))
-        if locked { add(waitingSince == nil ? "提前结束" : "返回桌面", #selector(skip)) }
-        else {
+        if locked {
+            add(waitingSince == nil ? "提前结束" : "返回桌面", #selector(skip))
+        } else {
             if pauseReason == .none && !mirroring {
                 add("立即休息", #selector(start))
-                if !outside { add(manualHold ? "继续专注" : "暂停专注", #selector(hold)) }
+                if !outside {
+                    let deferItem = menu.addItem(withTitle: "推迟休息", action: nil, keyEquivalent: "")
+                    let deferMenu = NSMenu()
+                    for m in [1, 5, 15] { add("+\(m) 分钟", #selector(deferFocusAction(_:)), tag: m, to: deferMenu) }
+                    deferItem.submenu = deferMenu
+
+                    let adhocItem = menu.addItem(withTitle: "临时休息", action: nil, keyEquivalent: "")
+                    let adhocMenu = NSMenu()
+                    for m in [1, 2, 5, 10] { add("\(m) 分钟", #selector(adHocBreakAction(_:)), tag: m, to: adhocMenu) }
+                    adhocItem.submenu = adhocMenu
+
+                    add(manualHold ? "继续专注" : "暂停专注", #selector(hold))
+
+                    let dndItem = menu.addItem(withTitle: "免打扰", action: nil, keyEquivalent: "")
+                    let dndMenu = NSMenu()
+                    add("15 分钟", #selector(quietAction(_:)), tag: 15, to: dndMenu)
+                    add("30 分钟", #selector(quietAction(_:)), tag: 30, to: dndMenu)
+                    add("1 小时", #selector(quietAction(_:)), tag: 60, to: dndMenu)
+                    add("2 小时", #selector(quietAction(_:)), tag: 120, to: dndMenu)
+                    add("直到手动继续", #selector(quietAction(_:)), tag: 0, to: dndMenu)
+                    dndItem.submenu = dndMenu
+                }
             } else {
                 menu.addItem(withTitle: lastText, action: nil, keyEquivalent: "")
+                if pauseReason.isMediaOrMeeting {
+                    add("本次忽略（继续计时）", #selector(ignoreActivityAction))
+                }
             }
             menu.addItem(.separator())
             let login = SMAppService.mainApp.status
@@ -373,27 +478,67 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         }
         menu.addItem(.separator())
         add("退出间奏", #selector(quit))
-        status.menu = menu
-        status.button?.performClick(nil)
-        status.menu = nil
+        return menu
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
-    @objc private func start() { player.evaluateJavaScript("act('start')") }
+    @objc private func start() {
+        flowState.reset()
+        hideNotice()
+        player.evaluateJavaScript("startImmediateBreak()")
+    }
+    @objc private func deferFocusAction(_ sender: NSMenuItem) {
+        flowState.reset()
+        hideNotice()
+        player.evaluateJavaScript("deferFocus(\(sender.tag))")
+    }
+    @objc private func adHocBreakAction(_ sender: NSMenuItem) {
+        flowState.reset()
+        hideNotice()
+        player.evaluateJavaScript("startAdHocBreak(\(sender.tag))")
+    }
+    @objc private func quietAction(_ sender: NSMenuItem) {
+        player.evaluateJavaScript("act('quiet\(sender.tag)')")
+    }
+    @objc private func ignoreActivityAction() {
+        player.evaluateJavaScript("ignoreActivity()")
+    }
     @objc private func hold() { player.evaluateJavaScript("act('hold')") }
-    @objc private func declineNotice() {
-        guard !locked, deadline > 0, pauseReason == .none, !mirroring, !outside else { return }
+    private func hideNotice() {
+        noticeCard.dial.stop()
         toast.orderOut(nil)
-        player.evaluateJavaScript("declineNotice(\(Int(deadline)))")
+        toast.alphaValue = 1
+        cursorPill.hide()
+    }
+
+    private func declineNotice(minutes: Int) {
+        guard !locked, deadline > 0, pauseReason == .none, !mirroring, !outside else { return }
+        flowState.reset()
+        hideNotice()
+        player.evaluateJavaScript("declineNotice(\(Int(deadline)),\(minutes))")
+    }
+
+    private func skipNotice() {
+        guard !locked, deadline > 0, nextFocus == 0, pauseReason == .none, !mirroring, !outside else { return }
+        flowState.reset()
+        hideNotice()
+        player.evaluateJavaScript("skipNotice(\(Int(deadline)))")
+    }
+
+    private func startNoticeBreak() {
+        guard !locked, deadline > 0, pauseReason == .none, !mirroring, !outside else { return }
+        flowState.reset()
+        hideNotice()
+        player.evaluateJavaScript("startNoticeBreak(\(Int(deadline)))")
     }
     @objc private func skip() {
         guard locked else { return }
-        uncover()
-        player.evaluateJavaScript("if(session)act('skip')")
+        uncover(animated: true)
+        player.evaluateJavaScript("if(session)finish('skip')")
     }
     private func checkRestInput(at uptime: TimeInterval, inactive: TimeInterval) {
         guard !sleeping, pauseReason == .none, let waitingSince, inactive < uptime - max(waitingSince, inputAfterWake) else { return }
-        uncover()
+        uncover(animated: true)
         player.evaluateJavaScript("returnFromRest()")
     }
     @objc private func powerChanged(_ notification: Notification) {
@@ -421,7 +566,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         let timestamp = Int(Date().timeIntervalSince1970 * 1000)
         deadline = 0
         reminderAt = 0
-        toast.orderOut(nil)
+        hideNotice()
         dismissReminder()
         if locked && reason == .none {
             lastPulse = Date()
@@ -437,26 +582,17 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     private func configureNotice() {
         toast.isOpaque = false
         toast.backgroundColor = .clear
+        toast.hasShadow = true
         toast.level = .floating
         toast.hidesOnDeactivate = false
+        toast.sharingType = .none
         toast.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        let view = toast.contentView!
-        view.wantsLayer = true
-        view.layer?.cornerRadius = 18
-        view.layer?.backgroundColor = green.cgColor
-        notice.frame = NSRect(x: 17, y: 39, width: 158, height: 22)
-        notice.font = .systemFont(ofSize: 15, weight: .semibold)
-        notice.textColor = .white
-        view.addSubview(notice)
-        noticeDetail.frame = NSRect(x: 17, y: 14, width: 158, height: 20)
-        noticeDetail.textColor = .white.withAlphaComponent(0.78)
-        view.addSubview(noticeDetail)
-        snoozeButton.target = self
-        snoozeButton.action = #selector(declineNotice)
-        snoozeButton.bezelStyle = .rounded
-        snoozeButton.appearance = NSAppearance(named: .darkAqua)
-        snoozeButton.frame = NSRect(x: 178, y: 19, width: 156, height: 38)
-        view.addSubview(snoozeButton)
+        toast.setContentSize(NoticeCardHostView.panelSize)
+        toast.contentView = noticeCard
+        noticeCard.onStartNow = { [weak self] in self?.startNoticeBreak() }
+        noticeCard.onSkip = { [weak self] in self?.skipNotice() }
+        noticeCard.onSnooze = { [weak self] minutes in self?.declineNotice(minutes: minutes) }
+        noticeCard.updateColors()
     }
 
     private func positionBanner(_ banner: NSPanel, in frame: NSRect) {
@@ -482,6 +618,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         reminder.hasShadow = false
         reminder.level = .floating
         reminder.hidesOnDeactivate = false
+        reminder.sharingType = .none
         reminder.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         reminderHost.wantsLayer = true
         reminderHost.onHoverChanged = { [weak self] inside in
@@ -529,7 +666,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     @objc private func dismissReminder() {
         reminderHovered = false
         reminderPulse.stop()
-        chime?.stop()
+        soundSynth.stop()
         if !verifying && reminder.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.24
@@ -607,11 +744,10 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         }
         reminderPulse.start(kind: kind, reducedMotion: reduced)
         let volume = min(100, max(0, data["volume"] as? Int ?? 0))
-        chime?.stop()
-        if volume > 0, let chime {
-            chime.currentTime = 0
-            chime.volume = verifying ? 0 : Float(volume) / 100
-            if !chime.play() { NSLog("Interlude could not play the reminder chime") }
+        let pack = SoundPack.resolve(data["soundPack"] as? String ?? soundPack.rawValue)
+        soundSynth.stop()
+        if volume > 0 {
+            soundSynth.play(pack: pack, volume: verifying ? 0.0001 : Float(volume) / 100)
         }
     }
 
@@ -621,13 +757,30 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         status?.button?.toolTip = statusHint
     }
 
+    private func pauseDisplayLabel(for reason: PauseReason) -> String {
+        switch reason {
+        case .recording: return "录屏/共享中 · 计时已暂停"
+        case .meeting:   return "\(meetingName)会议中 · 计时已暂停"
+        case .camera:    return "视频输入中 · 计时已暂停"
+        case .video:     return "视频播放中 · 计时已暂停"
+        default:         return "离席中 · 计时已暂停"
+        }
+    }
+
     @objc private func update() {
         if sleeping { return }
         if reminder.isVisible && !reminderHovered && Date() >= reminderExpiry { dismissReminder() }
+        returnToast.tickExpiry()
         if !verifying && started {
-            guard let meeting = detectMeetings ? meetingMonitor.meetingActive() : false else { return }
+            guard let sample = meetingMonitor.sampleActivity(detectRecording: detectScreenRecording, detectMeetings: detectMeetings, detectCamera: detectCamera, detectVideo: detectVideo) else { return }
+            let rawMedia = sample.recording || sample.meeting || sample.camera || sample.video
+            if !rawMedia { ignoredActivityActive = false }
+            let effRec = ignoredActivityActive ? false : sample.recording
+            let effMeeting = ignoredActivityActive ? false : sample.meeting
+            let effCamera = ignoredActivityActive ? false : sample.camera
+            let effVideo = ignoredActivityActive ? false : sample.video
             let inactive = idleMinutes > 0 && !locked ? PauseReason.inactiveSeconds : 0
-            let reason = PauseReason.current(meeting: meeting, idleMinutes: idleMinutes, inactiveSeconds: inactive, training: locked)
+            let reason = PauseReason.current(recording: effRec, meeting: effMeeting, camera: effCamera, video: effVideo, idleMinutes: idleMinutes, inactiveSeconds: inactive, training: locked)
             if reason != .none { setActivity(reason) }
             let mirrored = CGDisplayIsInMirrorSet(CGMainDisplayID()) != 0 || NSScreen.screens.contains { monitor in
                 guard let identifier = monitor.displayID else { return false }
@@ -639,11 +792,12 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 if mirrored && locked { skip() }
                 player.evaluateJavaScript("projecting(\(mirrored))")
             }
-            if mirrored && !locked { display("投屏中"); toast.orderOut(nil); return }
+            if mirrored && !locked { display("投屏中"); hideNotice(); updateMenuIcon(.paused); return }
             if reason == .none { setActivity(.none) }
             installIfReady()
         }
         if locked {
+            updateMenuIcon(paused ? .paused : .focus)
             if waitingSince != nil {
                 if !verifying { checkRestInput(at: ProcessInfo.processInfo.systemUptime, inactive: PauseReason.inactiveSeconds) }
             } else if !paused && Date().timeIntervalSince(lastPulse) > 8 { skip() }
@@ -655,8 +809,10 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             player.evaluateJavaScript("tick(true)")
         }
         if outside {
-            toast.orderOut(nil)
+            flowState.reset()
+            hideNotice()
             display("下班")
+            updateMenuIcon(.outside)
             if Date().timeIntervalSince(lastCall) > 10 {
                 lastCall = Date()
                 player.evaluateJavaScript("tick(true)")
@@ -664,24 +820,82 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             return
         }
         if pauseReason != .none {
-            display(pauseReason == .meeting ? "\(meetingName)会议中 · 计时已暂停" : "离席中 · 计时已暂停")
+            flowState.reset()
+            hideNotice()
+            display(pauseDisplayLabel(for: pauseReason))
+            updateMenuIcon(.paused)
             return
         }
         let seconds = max(0, Int(ceil(deadline/1000 - Date().timeIntervalSince1970)))
         display(deadline == 0 ? "暂停" : String(format: "%02d:%02d", seconds/60, seconds%60))
+
+        // #1 Flow Protection: if regular break hits 0 while user is typing or dragging, gently wait until hands pause
+        if deadline > 0 && seconds == 0 && nextFocus == 0 && flowProtect && !verifying {
+            if flowState.shouldDefer(flow: FlowSnapshot.current(), now: ProcessInfo.processInfo.systemUptime) {
+                if let frame = screen?.visibleFrame {
+                    let wasVisible = toast.isVisible
+                    noticeCard.configure(seconds: 0, total: noticeSeconds, lesson: noticeLesson, breakMinutes: noticeBreakMinutes, nextFocus: 0, snooze: noticeSnooze, animated: wasVisible, flowWaiting: true)
+                    if !wasVisible {
+                        noticeCard.updateColors()
+                        positionBanner(toast, in: frame)
+                        toast.alphaValue = 1
+                        toast.orderFrontRegardless()
+                    }
+                    if cursorCountdownEnabled {
+                        cursorPill.update(seconds: 0, total: noticeSeconds, lesson: noticeLesson, flowWaiting: true, verifying: false)
+                    }
+                }
+                updateMenuIcon(.notice)
+                return
+            }
+        }
+
         if seconds > 0 && seconds <= noticeSeconds, let frame = screen?.visibleFrame {
-            notice.stringValue = nextFocus > 0 ? "\(seconds) 秒后开始新专注" : "\(seconds) 秒后休息一下"
-            if !toast.isVisible && !verifying {
+            flowState.reset()
+            let wasVisible = toast.isVisible
+            noticeCard.configure(
+                seconds: seconds,
+                total: noticeSeconds,
+                lesson: noticeLesson,
+                breakMinutes: noticeBreakMinutes,
+                nextFocus: nextFocus,
+                snooze: noticeSnooze,
+                animated: wasVisible,
+                flowWaiting: false
+            )
+            if !wasVisible && !verifying {
                 if reminder.isVisible { dismissReminder() }
+                if returnToast.isVisible { returnToast.dismiss() }
+                noticeCard.updateColors()
                 positionBanner(toast, in: frame)
-                toast.alphaValue = 0
-                toast.orderFrontRegardless()
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.22
-                    toast.animator().alphaValue = 1
+                let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                if reduced {
+                    toast.alphaValue = 1
+                    toast.orderFrontRegardless()
+                } else {
+                    let targetFrame = toast.frame
+                    toast.setFrameOrigin(NSPoint(x: targetFrame.origin.x, y: targetFrame.origin.y + 8))
+                    toast.alphaValue = 0
+                    toast.orderFrontRegardless()
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0.28
+                        context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                        toast.animator().alphaValue = 1
+                        toast.animator().setFrameOrigin(targetFrame.origin)
+                    }
                 }
             }
-        } else { toast.orderOut(nil) }
+            if cursorCountdownEnabled && nextFocus == 0 && seconds <= min(5, noticeSeconds) {
+                cursorPill.update(seconds: seconds, total: noticeSeconds, lesson: noticeLesson, flowWaiting: false, verifying: verifying)
+            } else {
+                cursorPill.hide()
+            }
+            updateMenuIcon(.notice)
+        } else {
+            flowState.reset()
+            hideNotice()
+            updateMenuIcon(manualHold || deadline == 0 ? .paused : .focus)
+        }
         let reminderDue = reminderAt > 0 && Date().timeIntervalSince1970 * 1000 >= reminderAt && (deadline == 0 || seconds > noticeSeconds + 12)
         if (reminderDue || (deadline > 0 && seconds == 0)) && Date().timeIntervalSince(lastCall) > 1 {
             lastCall = Date()
@@ -691,6 +905,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
 
     private func cover(compact: Bool) {
         guard !locked else { return }
+        if !exitingCurtains.isEmpty { finishPendingUncover(restoreMainIfNeeded: false) }
         guard pauseReason == .none && !sleeping && !mirroring else {
             player.evaluateJavaScript("if(session)finish('skip')")
             return
@@ -700,7 +915,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         paused = false
         deadline = 0
         lastPulse = Date()
-        toast.orderOut(nil)
+        hideNotice()
         dismissReminder()
         priorApp = NSWorkspace.shared.frontmostApplication
         restoreWindow = main.isVisible && !main.isMiniaturized && NSApp.isActive
@@ -759,11 +974,48 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             }
             curtains.append(window)
             if !verifying && entering {
-                window.alphaValue = 0
-                window.orderFrontRegardless()
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.48
-                    window.animator().alphaValue = 1
+                let reduced = verifyReducedMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                if compact {
+                    let dur: TimeInterval = reduced ? 0.20 : 0.28
+                    let targetOrigin = frame.origin
+                    if !reduced { window.setFrameOrigin(NSPoint(x: targetOrigin.x, y: targetOrigin.y - 8)) }
+                    window.alphaValue = 0
+                    window.orderFrontRegardless()
+                    if !reduced, index == 0, let layer = player.layer {
+                        let anim = CABasicAnimation(keyPath: "transform")
+                        anim.fromValue = NSValue(caTransform3D: Self.anchoredScaleTransform(0.95, anchor: CGPoint(x: frame.width, y: 0)))
+                        anim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                        anim.duration = dur
+                        anim.timingFunction = timing
+                        layer.add(anim, forKey: "enterScale")
+                    }
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = dur
+                        context.timingFunction = timing
+                        window.animator().alphaValue = 1
+                        if !reduced { window.animator().setFrameOrigin(targetOrigin) }
+                    }
+                } else {
+                    let dur: TimeInterval = reduced ? 0.20 : 0.46
+                    window.alphaValue = 0
+                    window.orderFrontRegardless()
+                    if !reduced, index == 0, let layer = player.layer {
+                        let anim = CABasicAnimation(keyPath: "transform")
+                        anim.fromValue = NSValue(caTransform3D: Self.anchoredScaleTransform(1.028, anchor: CGPoint(x: frame.width * 0.5, y: frame.height * 0.5)))
+                        anim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                        anim.duration = dur
+                        anim.timingFunction = timing
+                        layer.add(anim, forKey: "enterScale")
+                    }
+                    if let backdrop = window.contentView as? RestBackdrop {
+                        backdrop.animateEnter(reducedMotion: reduced, duration: dur)
+                    }
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = dur
+                        context.timingFunction = timing
+                        window.animator().alphaValue = 1
+                    }
                 }
             } else if !verifying {
                 window.orderFrontRegardless()
@@ -779,6 +1031,14 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             curtains.first?.makeKeyAndOrderFront(nil)
             curtains.first?.makeFirstResponder(player)
         }
+    }
+
+    private static func anchoredScaleTransform(_ scale: CGFloat, anchor: CGPoint) -> CATransform3D {
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, anchor.x, anchor.y, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        t = CATransform3DTranslate(t, -anchor.x, -anchor.y, 0)
+        return t
     }
 
     private func configureTrainingWindow(_ window: NSWindow) {
@@ -801,6 +1061,36 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         landscapeCaptions.removeAll()
     }
 
+    private func finishPendingUncover(restoreMainIfNeeded: Bool = true) {
+        pendingExitWorkItem?.cancel()
+        pendingExitWorkItem = nil
+        exitGeneration &+= 1
+        let shouldRestore = restoreMainIfNeeded && pendingRestoreMain
+        pendingRestoreMain = false
+        if !exitingCurtains.isEmpty {
+            exitingCurtains.first?.contentView = nil
+            for window in exitingCurtains {
+                if let backdrop = window.contentView as? RestBackdrop { backdrop.loading?.cancel() }
+                window.orderOut(nil)
+                window.alphaValue = 1
+                window.ignoresMouseEvents = false
+            }
+            exitingCurtains.removeAll()
+        }
+        if !locked && player.superview !== panel {
+            player.layer?.transform = CATransform3DIdentity
+            player.layer?.cornerRadius = 0
+            player.layer?.masksToBounds = false
+            player.frame = panel.bounds
+            panel.addSubview(player)
+        }
+        player.evaluateJavaScript("if(typeof finalizeUnlock==='function')finalizeUnlock()")
+        if shouldRestore && !verifying && pauseReason == .none && !locked {
+            showMain()
+        }
+        priorApp = nil
+    }
+
     @objc private func screensChanged() {
         guard !sleeping else { return }
         update()
@@ -808,25 +1098,81 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         layoutCurtains(on: NSScreen.screens)
     }
 
-    private func uncover() {
+    private func uncover(animated: Bool = true) {
         guard locked else { return }
         locked = false
         waitingSince = nil
         inputAfterWake = 0
         let wasCompact = compact
         compact = false
-        clearCurtains()
-        player.layer?.cornerRadius = 0
-        player.layer?.masksToBounds = false
-        player.frame = panel.bounds
-        panel.addSubview(player)
-        if !verifying && pauseReason == .none {
-            if restoreWindow && (!wasCompact || NSApp.isActive) { showMain() }
-            else if NSApp.isActive && priorApp?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+        trainingDisplay = nil
+        let departing = curtains
+        let departingSecondary = secondary
+        curtains.removeAll()
+        secondary.removeAll()
+        landscapes.removeAll()
+        landscapeCaptions.removeAll()
+
+        // Apple Design §1 & §3: Frame 0 click-through + immediate focus handoff back to workspace
+        for window in departing {
+            window.ignoresMouseEvents = true
+        }
+        let shouldRestoreMain = restoreWindow && (!wasCompact || NSApp.isActive)
+        if !verifying && pauseReason == .none && !shouldRestoreMain {
+            if NSApp.isActive && priorApp?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 priorApp?.activate(options: [])
             }
         }
-        priorApp = nil
+
+        let shouldAnimate = animated && (!verifying || verifyAnimateExit) && !departing.isEmpty
+        if !shouldAnimate {
+            lastExitDuration = 0
+            exitingCurtains = departing
+            pendingRestoreMain = shouldRestoreMain
+            finishPendingUncover(restoreMainIfNeeded: true)
+            return
+        }
+
+        if !exitingCurtains.isEmpty { finishPendingUncover(restoreMainIfNeeded: false) }
+        exitGeneration &+= 1
+        let gen = exitGeneration
+        exitingCurtains = departing
+        pendingRestoreMain = shouldRestoreMain
+
+        let reduced = verifyReducedMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let duration: TimeInterval = reduced ? 0.20 : (wasCompact ? 0.28 : 0.44)
+        lastExitDuration = duration
+        let exhaleTiming = reduced
+            ? CAMediaTimingFunction(name: .easeInEaseOut)
+            : CAMediaTimingFunction(controlPoints: 0.36, 0.0, 0.22, 1.0)
+
+        // Ensure WebView triggers its layered "soft exhale" dissolve even when exit is native-initiated
+        player.evaluateJavaScript("if(document.body.classList.contains('locked'))document.body.classList.add('exiting')")
+
+        for backdrop in departingSecondary {
+            backdrop.animateExit(reducedMotion: reduced, duration: duration)
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = exhaleTiming
+            for window in departing {
+                window.animator().alphaValue = 0
+                if wasCompact && !reduced {
+                    var target = window.frame.origin
+                    target.y -= 8
+                    window.animator().setFrameOrigin(target)
+                }
+            }
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, self.exitGeneration == gen else { return }
+                self.finishPendingUncover(restoreMainIfNeeded: true)
+            }
+        }
+        pendingExitWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.02, execute: work)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -835,9 +1181,32 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         case "schedule":
             let firstLaunch = !started
             started = true
+            let rec = data["detectScreenRecording"] as? Bool ?? true
             let detect = data["detectMeetings"] as? Bool ?? true
-            if detect != detectMeetings { meetingMonitor.reset() }
+            let cam = data["detectCamera"] as? Bool ?? true
+            let vid = data["detectVideo"] as? Bool ?? true
+            if rec != detectScreenRecording || detect != detectMeetings || cam != detectCamera || vid != detectVideo {
+                meetingMonitor.reset()
+                ignoredActivityActive = false
+            }
+            detectScreenRecording = rec
             detectMeetings = detect
+            detectCamera = cam
+            detectVideo = vid
+            let stealth = data["hideInScreenCapture"] as? Bool ?? true
+            if stealth != hideInScreenCapture {
+                hideInScreenCapture = stealth
+                applyScreenCaptureStealth()
+            }
+            flowProtect = data["flowProtect"] as? Bool ?? true
+            cursorCountdownEnabled = data["cursorCountdown"] as? Bool ?? true
+            if !cursorCountdownEnabled { cursorPill.hide() }
+            let hk = data["globalHotkeys"] as? Bool ?? true
+            if hk != globalHotkeysEnabled {
+                globalHotkeysEnabled = hk
+                if !verifying { hotkeys.setEnabled(hk) }
+            }
+            soundPack = SoundPack.resolve(data["soundPack"] as? String)
             idleMinutes = min(60, max(0, data["idleMinutes"] as? Int ?? 5))
             manualHold = data["manualHold"] as? Bool ?? false
             if firstLaunch && !meetingMonitor.supported { player.evaluateJavaScript("meetingAvailable=false") }
@@ -847,14 +1216,29 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             resumeAt = data["meetingUntil"] as? Double ?? 0
             outside = data["outside"] as? Bool ?? false
             noticeSeconds = data["notice"] as? Int ?? 15
+            noticeBreakMinutes = data["breakMinutes"] as? Int ?? 5
+            noticeLesson = data["lesson"] as? String ?? "准备休息一下"
+            noticeSnooze = data["snooze"] as? Int ?? 5
             nextFocus = data["nextFocus"] as? Int ?? 0
-            noticeDetail.stringValue = nextFocus > 0 ? "已达目标 · 下一轮 \(nextFocus) 分钟" : "间奏 · " + (data["lesson"] as? String ?? "准备休息一下")
-            snoozeButton.title = "拒绝 · 推迟 \(data["snooze"] as? Int ?? 5) 分钟"
             update()
             if firstLaunch && !verifying {
                 syncUpdates()
                 updates.schedule()
                 if !locked && !backgroundLaunch { showMain() }
+            }
+        case "idleReset":
+            let mins = max(1, data["awayMinutes"] as? Int ?? 5)
+            if let frame = screen?.visibleFrame {
+                returnToast.show(awayMinutes: mins, in: frame, positioner: { [weak self] panel, bounds in
+                    self?.positionBanner(panel, in: bounds)
+                }, verifying: verifying)
+            }
+        case "ignoreActivity":
+            if pauseReason.isMediaOrMeeting {
+                ignoredActivityActive = true
+                pauseReason = .none
+                meetingName = ""
+                update()
             }
         case "checkUpdates", "setAutomaticChecks", "openRelease":
             guard !verifying, !locked, message.webView?.url?.standardizedFileURL == entry.standardizedFileURL else { return }
@@ -886,7 +1270,12 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             waitingSince = ProcessInfo.processInfo.systemUptime
             display("休息结束")
             secondary.forEach { $0.setWaiting(true); $0.countdown.stringValue = secondaryStatus }
-        case "unlock": uncover()
+        case "unlock":
+            if locked {
+                uncover(animated: data["animated"] as? Bool ?? true)
+            } else if exitingCurtains.isEmpty {
+                player.evaluateJavaScript("if(typeof finalizeUnlock==='function')finalizeUnlock()")
+            }
         case "scenery" where locked:
             guard let photos = data["photos"] as? [String] else { return }
             landscapes = photos
@@ -947,12 +1336,12 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             previewStep = 34
             player.evaluateJavaScript("prefs.minutes=60;deadline=Date.now()+600000;settings();byId('minutes').value=30;byId('snooze').value=60;applySettings()")
         case (34,"schedule"):
-            precondition(nextFocus == 30 && notice.stringValue.contains("专注"))
-            precondition(snoozeButton.title == "拒绝 · 推迟 60 分钟" && snoozeButton.fittingSize.width <= snoozeButton.frame.width)
-            precondition(notice.fittingSize.width <= notice.frame.width && noticeDetail.fittingSize.width <= noticeDetail.frame.width)
-            precondition(notice.frame.maxX < snoozeButton.frame.minX && noticeDetail.frame.maxX < snoozeButton.frame.minX)
+            precondition(nextFocus == 30 && noticeCard.primaryButton.title == "开始新专注" && noticeCard.skipButton.isHidden)
+            precondition(noticeCard.snoozeMinutes == [1, 5, 60] && noticeCard.snoozeButtons[2].title == "+60 分")
+            precondition(noticeCard.detailLabel.stringValue == "已达目标 · 下一轮 30 分钟")
+            precondition(noticeCard.snoozeButtons.allSatisfy { $0.fittingSize.width <= $0.frame.width })
             previewStep = 35
-            snoozeButton.performClick(nil)
+            noticeCard.snoozeButtons[2].performClick(nil)
         case (35,"schedule"):
             precondition(!locked && nextFocus == 30 && abs(deadline - Date().timeIntervalSince1970 * 1000 - 3600000) < 1000)
             previewStep = 36
@@ -963,19 +1352,72 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             previewStep = 37
             player.evaluateJavaScript("prefs.minutes=25;prefs.snooze=5;scheduleFocus(15000,interval()-15000);notify()")
         case (37,"schedule"):
-            precondition(snoozeButton.title == "拒绝 · 推迟 5 分钟" && notice.stringValue.contains("休息"))
-            if let path = ProcessInfo.processInfo.environment["INTERLUDE_NOTICE_PNG"] {
-                let view = toast.contentView!
-                view.layoutSubtreeIfNeeded()
-                let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-                view.cacheDisplay(in: view.bounds, to: bitmap)
+            precondition(noticeCard.snoozeMinutes == [1, 5, 15] && noticeCard.primaryButton.title == "立即休息" && !noticeCard.skipButton.isHidden)
+            precondition(noticeCard.countdownLabel.stringValue == "00:15" && noticeCard.detailLabel.stringValue.contains("即将休息"))
+            func captureNotice(_ path: String, appearance: NSAppearance.Name) {
+                noticeCard.appearance = NSAppearance(named: appearance)
+                noticeCard.configure(seconds: 12, total: 15, lesson: noticeLesson, breakMinutes: noticeBreakMinutes, nextFocus: 0, snooze: 5, animated: false)
+                noticeCard.updateColors()
+                noticeCard.layoutSubtreeIfNeeded()
+                let bitmap = noticeCard.bitmapImageRepForCachingDisplay(in: noticeCard.bounds)!
+                noticeCard.cacheDisplay(in: noticeCard.bounds, to: bitmap)
                 try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
             }
+            if let path = ProcessInfo.processInfo.environment["INTERLUDE_NOTICE_DARK_PNG"] {
+                captureNotice(path, appearance: .darkAqua)
+            }
+            if let path = ProcessInfo.processInfo.environment["INTERLUDE_NOTICE_LIGHT_PNG"] {
+                captureNotice(path, appearance: .aqua)
+            }
+            noticeCard.appearance = nil
+            noticeCard.updateColors()
             previewStep = 38
-            snoozeButton.performClick(nil)
+            noticeCard.snoozeButtons[0].performClick(nil)
         case (38,"schedule"):
-            precondition(!locked && nextFocus == 0 && abs(deadline - Date().timeIntervalSince1970 * 1000 - 300000) < 1000)
-            print("PASS: native break notice decline and 5-minute deferral")
+            precondition(!locked && nextFocus == 0 && abs(deadline - Date().timeIntervalSince1970 * 1000 - 60000) < 1500)
+            previewStep = 39
+            player.evaluateJavaScript("scheduleFocus(14000,interval()-14000);notify()")
+        case (39,"schedule"):
+            precondition(!locked && noticeCard.countdownLabel.stringValue == "00:14")
+            previewStep = 40
+            noticeCard.snoozeButtons[1].performClick(nil)
+        case (40,"schedule"):
+            precondition(!locked && abs(deadline - Date().timeIntervalSince1970 * 1000 - 300000) < 1500)
+            previewStep = 41
+            player.evaluateJavaScript("scheduleFocus(15000,interval()-15000);notify()")
+        case (41,"schedule"):
+            previewStep = 42
+            noticeCard.snoozeButtons[2].performClick(nil)
+        case (42,"schedule"):
+            precondition(!locked && abs(deadline - Date().timeIntervalSince1970 * 1000 - 900000) < 1500)
+            previewStep = 43
+            player.evaluateJavaScript("scheduleFocus(15000,interval()-15000);notify()")
+        case (43,"schedule"):
+            previewStep = 44
+            noticeCard.skipButton.performClick(nil)
+        case (44,"schedule"):
+            precondition(!locked && abs(deadline - Date().timeIntervalSince1970 * 1000 - 1500000) < 1500)
+            previewStep = 45
+            player.evaluateJavaScript("scheduleFocus(15000,interval()-15000);notify()")
+        case (45,"schedule"):
+            previewStep = 46
+            noticeCard.primaryButton.performClick(nil)
+        case (46,"lock"):
+            precondition(locked)
+            print("PASS: liquid-glass pre-break notice (+1/+5/+15 deferral, re-notice, skip, immediate break)")
+            previewStep = 47
+            setActivity(.video)
+        case (47,"schedule") where !locked:
+            precondition(pauseReason == .video && !locked && deadline == 0)
+            previewStep = 48
+            setActivity(.camera)
+        case (48,"schedule"):
+            precondition(pauseReason == .camera && !locked && deadline == 0)
+            previewStep = 49
+            setActivity(.none)
+        case (49,"schedule"):
+            precondition(pauseReason == .none && deadline > Date().timeIntervalSince1970 * 1000 + 15500)
+            print("PASS: native camera/video pause auto-skips active break and restores with buffer")
             previewStep = 33
             player.evaluateJavaScript("scheduleFocus();notify()")
         case (33,"schedule"):
@@ -1000,7 +1442,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             precondition(reminderTitle.stringValue == "喝口水吧" && reminderDetail.stringValue.contains("40 分钟"))
             precondition(reminderPulse.kind == .water)
             precondition(deadline > Date().timeIntervalSince1970 * 1000 + 1490000)
-            precondition(chime?.isPlaying == true && chime!.duration > 1.3 && chime!.duration < 1.4)
+            precondition(soundSynth.isPlaying && soundSynth.duration >= 0.8)
             precondition(reminderTitle.frame.minY > reminderDetail.frame.maxY)
             precondition(reminderPill.frame.maxX < reminderDismiss.frame.minX)
             func capture(_ path: String, at seconds: Double) {
@@ -1040,7 +1482,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             }
             let singleLine = reminderTitle.frame.height
             showReminder(["text": String(repeating: "喝水", count: 12), "minutes": 720, "preview": true, "volume": 0])
-            precondition(chime?.isPlaying == false && reminderExpiry.timeIntervalSinceNow <= 4)
+            precondition(!soundSynth.isPlaying && reminderExpiry.timeIntervalSinceNow <= 4)
             precondition(reminderTitle.frame.height > singleLine && reminderTitle.frame.minY > reminderDetail.frame.maxY)
             precondition(reminderTitle.frame.maxY <= reminderPill.frame.height && reminderTitle.frame.maxX <= reminderPill.frame.width)
             precondition(reminderPill.frame.maxX < reminderDismiss.frame.minX)
@@ -1289,9 +1731,47 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         case (23,"schedule") where !locked:
             precondition(!compact && curtains.isEmpty && player.window === main && player.frame.size == panel.bounds.size)
             print("PASS: start directly in corner and return to panel")
+            verifyAppleExitTransitions()
             exit(0)
         default: break
         }
+    }
+
+    private func verifyAppleExitTransitions() {
+        // 1. Animated full-screen exit: Frame 0 unlocked + click-through + exitingCurtains active + no home() flash
+        verifyAnimateExit = true
+        verifyReducedMotionOverride = false
+        cover(compact: false)
+        precondition(locked && !curtains.isEmpty && player.window === curtains.first)
+        uncover(animated: true)
+        precondition(!locked && curtains.isEmpty && !exitingCurtains.isEmpty)
+        precondition(exitingCurtains.allSatisfy { $0.ignoresMouseEvents })
+        precondition(abs(lastExitDuration - 0.44) < 0.001)
+        // Interrupt mid-flight via cover() -> zero leftover exitingCurtains, player seamlessly re-hosted
+        cover(compact: false)
+        precondition(locked && exitingCurtains.isEmpty && curtains.count == NSScreen.screens.count && player.window === curtains.first)
+
+        // 2. Animated compact exit (0.28s) + interrupt mid-flight via finishPendingUncover / showMain path
+        uncover(animated: false)
+        cover(compact: true)
+        precondition(locked && compact && curtains.count == 1)
+        uncover(animated: true)
+        precondition(!locked && !exitingCurtains.isEmpty && exitingCurtains[0].ignoresMouseEvents)
+        precondition(abs(lastExitDuration - 0.28) < 0.001)
+        finishPendingUncover(restoreMainIfNeeded: false)
+        precondition(exitingCurtains.isEmpty && player.superview === panel && player.frame.size == panel.bounds.size)
+
+        // 3. Reduced motion branch -> 0.20s pure cross-fade (no 0ms hard cut!)
+        verifyReducedMotionOverride = true
+        cover(compact: false)
+        uncover(animated: true)
+        precondition(!locked && !exitingCurtains.isEmpty && abs(lastExitDuration - 0.20) < 0.001)
+        finishPendingUncover(restoreMainIfNeeded: false)
+        precondition(exitingCurtains.isEmpty && player.superview === panel)
+
+        verifyAnimateExit = false
+        verifyReducedMotionOverride = nil
+        print("PASS: Apple Design enter/exit transitions (0ms click-through, 0.44s full / 0.28s compact / 0.20s reduced-motion, mid-flight interruptibility)")
     }
 
     private func verifyLandscapes() async {
@@ -1330,6 +1810,197 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         }
         print("PASS: idle thresholds, training protection, microphone to mute, CoreAudio supported=\(meetingMonitor.supported)")
         verifyMutedMeetings()
+        verifyMediaAndVideo()
+    }
+
+    private func verifyMediaAndVideo() {
+        precondition(detectCamera && detectVideo)
+        precondition(PauseReason.current(meeting: true, camera: true, video: true, idleMinutes: 5, inactiveSeconds: 900, training: false) == .meeting)
+        precondition(PauseReason.current(meeting: false, camera: true, video: true, idleMinutes: 5, inactiveSeconds: 900, training: false) == .camera)
+        precondition(PauseReason.current(meeting: false, camera: false, video: true, idleMinutes: 5, inactiveSeconds: 900, training: false) == .video)
+        precondition(PauseReason.current(meeting: false, camera: false, video: true, idleMinutes: 5, inactiveSeconds: 900, training: true) == .video)
+
+        // 1. Real zero-permission CoreMediaIO camera probe + real host VideoPlaybackDetector scan
+        let liveCamera = CameraInputDetector.isCameraActive()
+        let liveApps = VideoPlaybackDetector.runningAppInfos()
+        let liveSnapshot = VideoPlaybackDetector.captureSnapshot(runningApps: liveApps)
+        let liveEval = VideoPlaybackDetector.evaluate(snapshot: liveSnapshot)
+        // Explicitly filter live host snapshot to ONLY Mira / WeType assertions -> MUST NEVER trigger video!
+        let hostMiraWeTypeAssertions = liveSnapshot.displayAssertions.filter { a in
+            let p = liveSnapshot.processes[a.pid]
+            let b = (p?.bundleID ?? "").lowercased()
+            let e = (p?.executablePath ?? "").lowercased()
+            let n = a.name.lowercased()
+            return b.contains("mira") || e.contains("mira") || b.contains("wetype") || e.contains("wetype") || n.contains("wetype") || n == "electron"
+        }
+        let miraWeTypeOnly = VideoEvidenceSnapshot(
+            processes: liveSnapshot.processes,
+            displayAssertions: hostMiraWeTypeAssertions,
+            audioOutputPIDs: [],
+            visibleWindowPIDs: liveSnapshot.visibleWindowPIDs
+        )
+        precondition(!VideoPlaybackDetector.evaluate(snapshot: miraWeTypeOnly).active)
+
+        // 2. Synthetic anti-false-positive verification (Mira, WeType, pure music, caffeinate, NLE, minimized browser)
+        let miraProc = VideoProcessInfo(pid: 1056, parentPID: 1, bundleID: "com.mira.desktop", executablePath: "/Applications/Mira.app/Contents/MacOS/Mira")
+        let weTypeProc = VideoProcessInfo(pid: 2048, parentPID: 1, bundleID: "com.tencent.inputmethod.wetype", executablePath: "/Library/Input Methods/WeType.app/Contents/MacOS/WeType")
+        let spotifyProc = VideoProcessInfo(pid: 3001, parentPID: 1, bundleID: "com.spotify.client", executablePath: "/Applications/Spotify.app/Contents/MacOS/Spotify")
+        let musicProc = VideoProcessInfo(pid: 3002, parentPID: 1, bundleID: "com.apple.Music", executablePath: "/System/Applications/Music.app/Contents/MacOS/Music")
+        let caffProc = VideoProcessInfo(pid: 3003, parentPID: 1, bundleID: "", executablePath: "/usr/bin/caffeinate")
+        let fcpProc = VideoProcessInfo(pid: 3004, parentPID: 1, bundleID: "com.apple.FinalCut", executablePath: "/Applications/Final Cut Pro.app/Contents/MacOS/Final Cut Pro")
+        let negSnap = VideoEvidenceSnapshot(
+            processes: [1056: miraProc, 2048: weTypeProc, 3001: spotifyProc, 3002: musicProc, 3003: caffProc, 3004: fcpProc],
+            displayAssertions: [
+                PowerAssertion(pid: 1056, name: "Electron"),
+                PowerAssertion(pid: 2048, name: "WeType Voice Input Recording"),
+                PowerAssertion(pid: 3001, name: "Spotify Playback"),
+                PowerAssertion(pid: 3003, name: "caffeinate"),
+                PowerAssertion(pid: 3004, name: "Final Cut Rendering")
+            ],
+            audioOutputPIDs: [3001, 3002],
+            visibleWindowPIDs: [1056, 2048, 3001, 3002, 3004]
+        )
+        precondition(!VideoPlaybackDetector.evaluate(snapshot: negSnap).active)
+
+        // 3. Synthetic positive verification (IINA muted, VLC audio+window, Ego Lite Video Wake Lock, Safari WebKit.GPU)
+        let iinaProc = VideoProcessInfo(pid: 4001, parentPID: 1, bundleID: "com.colliderli.iina", executablePath: "/Applications/IINA.app/Contents/MacOS/IINA")
+        let iinaMuted = VideoEvidenceSnapshot(processes: [4001: iinaProc], displayAssertions: [PowerAssertion(pid: 4001, name: "IINA video playback")], audioOutputPIDs: [], visibleWindowPIDs: [4001])
+        precondition(VideoPlaybackDetector.evaluate(snapshot: iinaMuted).matchedFamily == "player:iina")
+
+        let egoMain = VideoProcessInfo(pid: 5001, parentPID: 1, bundleID: "com.citrolabs.ego.lite", executablePath: "/Applications/ego lite.app/Contents/MacOS/ego lite")
+        let egoHelper = VideoProcessInfo(pid: 5002, parentPID: 5001, bundleID: "com.citrolabs.ego.lite.helper", executablePath: "/Applications/ego lite.app/Contents/Frameworks/Helper")
+        let egoPlaying = VideoEvidenceSnapshot(processes: [5001: egoMain, 5002: egoHelper], displayAssertions: [PowerAssertion(pid: 5002, name: "Video Wake Lock")], audioOutputPIDs: [], visibleWindowPIDs: [5001])
+        precondition(VideoPlaybackDetector.evaluate(snapshot: egoPlaying).matchedFamily == "browser:ego")
+        let egoMinimized = VideoEvidenceSnapshot(processes: [5001: egoMain, 5002: egoHelper], displayAssertions: [PowerAssertion(pid: 5002, name: "Video Wake Lock")], audioOutputPIDs: [5002], visibleWindowPIDs: [])
+        precondition(!VideoPlaybackDetector.evaluate(snapshot: egoMinimized).active)
+
+        let safariMain = VideoProcessInfo(pid: 6001, parentPID: 1, bundleID: "com.apple.Safari", executablePath: "/Applications/Safari.app/Contents/MacOS/Safari")
+        let webkitGPU = VideoProcessInfo(pid: 6002, parentPID: 1, bundleID: "com.apple.WebKit.GPU", executablePath: "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc")
+        let safariVideo = VideoEvidenceSnapshot(processes: [6001: safariMain, 6002: webkitGPU], displayAssertions: [PowerAssertion(pid: 6002, name: "Playing video")], audioOutputPIDs: [6002], visibleWindowPIDs: [6001])
+        precondition(VideoPlaybackDetector.evaluate(snapshot: safariVideo).matchedFamily == "browser:safari")
+
+        // 4. Debounce state machine (3s enter, 4s exit)
+        var deb = MediaDebounceState(enterDelay: 3.0, exitDelay: 4.0)
+        precondition(!deb.sample(true, now: 0) && !deb.sample(true, now: 2.0) && deb.sample(true, now: 3.0))
+        precondition(deb.sample(false, now: 6.0) && !deb.sample(false, now: 7.0))
+
+        // 5. Snooze tiers smart deduplication
+        precondition(NoticeCardHostView.snoozeTiers(for: 5) == [1, 5, 15])
+        precondition(NoticeCardHostView.snoozeTiers(for: 3) == [1, 3, 15])
+        precondition(NoticeCardHostView.snoozeTiers(for: 10) == [1, 10, 15])
+        precondition(NoticeCardHostView.snoozeTiers(for: 60) == [1, 5, 60])
+        precondition(MeetingAudio.clientName("com.citrolabs.ego.lite.helper") == "com.citrolabs.ego.lite")
+        precondition(MeetingAudio.clientName("com.alibaba.dingtalkmac") == "com.alibaba.dingtalkmac")
+
+        print("PASS: zero-permission camera/video probes (liveCamera=\(liveCamera), liveVideo=\(liveEval.active), hostMiraWeTypeAssertions=\(hostMiraWeTypeAssertions.count) rejected, synthetic & debounce verified)")
+        verifyP0P1Native(liveSnapshot: liveSnapshot, miraWeTypeOnly: miraWeTypeOnly)
+    }
+
+    private func verifyP0P1Native(liveSnapshot: VideoEvidenceSnapshot, miraWeTypeOnly: VideoEvidenceSnapshot) {
+        // #2 Stealth: all 4 floating panels MUST default to sharingType == .none
+        precondition(hideInScreenCapture && detectScreenRecording && flowProtect && cursorCountdownEnabled && globalHotkeysEnabled)
+        precondition(toast.sharingType == .none && reminder.sharingType == .none)
+        precondition(returnToast.panel.sharingType == .none && cursorPill.panel.sharingType == .none)
+        precondition(cursorPill.panel.ignoresMouseEvents)
+
+        // #2 Screen recording detector: live host Mira/WeType rejected; OBS/CleanShot idle vs active; QuickTime record vs playback
+        precondition(!ScreenRecordingDetector.evaluate(snapshot: miraWeTypeOnly).active)
+        let obsProc = VideoProcessInfo(pid: 7001, parentPID: 1, bundleID: "com.obsproject.obs-studio", executablePath: "/Applications/OBS.app/Contents/MacOS/OBS")
+        let cleanProc = VideoProcessInfo(pid: 7002, parentPID: 1, bundleID: "pl.maketheweb.cleanshotx", executablePath: "/Applications/CleanShot X.app/Contents/MacOS/CleanShot X")
+        let qtProc = VideoProcessInfo(pid: 7003, parentPID: 1, bundleID: "com.apple.QuickTimePlayerX", executablePath: "/System/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player")
+        let idleRecorders = VideoEvidenceSnapshot(processes: [7001: obsProc, 7002: cleanProc, 7003: qtProc], displayAssertions: [], audioOutputPIDs: [], audioInputPIDs: [], visibleWindowPIDs: [7001, 7002, 7003])
+        precondition(!ScreenRecordingDetector.evaluate(snapshot: idleRecorders).active)
+        let qtPlay = VideoEvidenceSnapshot(processes: [7003: qtProc], displayAssertions: [PowerAssertion(pid: 7003, name: "Playing movie")], audioOutputPIDs: [7003], audioInputPIDs: [], visibleWindowPIDs: [7003])
+        precondition(!ScreenRecordingDetector.evaluate(snapshot: qtPlay).active)
+        let qtRec = VideoEvidenceSnapshot(processes: [7003: qtProc], displayAssertions: [PowerAssertion(pid: 7003, name: "QuickTime Screen Recording")], audioOutputPIDs: [], audioInputPIDs: [], visibleWindowPIDs: [7003])
+        precondition(ScreenRecordingDetector.evaluate(snapshot: qtRec).matchedFamily == "rec:quicktime")
+        let obsRec = VideoEvidenceSnapshot(processes: [7001: obsProc], displayAssertions: [PowerAssertion(pid: 7001, name: "OBS Studio")], audioOutputPIDs: [], audioInputPIDs: [], visibleWindowPIDs: [7001])
+        precondition(ScreenRecordingDetector.evaluate(snapshot: obsRec).matchedFamily == "rec:obs")
+        precondition(PauseReason.current(recording: true, meeting: true, camera: true, video: true, idleMinutes: 5, inactiveSeconds: 900, training: true) == .recording)
+
+        // #1 Flow Protection: typing & drag defer, 1.8s quiet releases, 90s max cap releases
+        var flow = FlowProtectionState()
+        precondition(flow.shouldDefer(flow: FlowSnapshot(typingAge: 0.4, dragAge: 10, mouseButtonsDown: false), now: 100))
+        precondition(flow.shouldDefer(flow: FlowSnapshot(typingAge: 1.2, dragAge: 10, mouseButtonsDown: false), now: 101))
+        precondition(!flow.shouldDefer(flow: FlowSnapshot(typingAge: 2.0, dragAge: 10, mouseButtonsDown: false), now: 102))
+        precondition(flow.shouldDefer(flow: FlowSnapshot(typingAge: 10, dragAge: 0.3, mouseButtonsDown: true), now: 200))
+        precondition(!flow.shouldDefer(flow: FlowSnapshot(typingAge: 10, dragAge: 0.1, mouseButtonsDown: true), now: 291))
+
+        // #9 Cursor countdown clamping near all 4 screen edges
+        let area = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let pillSize = NSSize(width: 118, height: 48)
+        for pt in [NSPoint(x: 10, y: 10), NSPoint(x: 1435, y: 895), NSPoint(x: 1430, y: 15), NSPoint(x: 700, y: 450)] {
+            let origin = CursorCountdownController.clampedOrigin(mouse: pt, size: pillSize, visibleFrame: area)
+            precondition(origin.x >= area.minX && origin.x + pillSize.width <= area.maxX)
+            precondition(origin.y >= area.minY && origin.y + pillSize.height <= area.maxY)
+        }
+
+        // #7 Carbon global hotkeys register + unregister cleanly without crash/permission prompt
+        let registered = hotkeys.registerAll()
+        precondition(registered >= 0)
+        hotkeys.unregisterAll()
+        precondition(hotkeys.registeredCount == 0)
+
+        // #7 Menu icon 4 states + right-click menu structure
+        for state in MenuIconState.allCases {
+            let img = MenuIconRenderer.icon(for: state)
+            precondition(img.isTemplate && img.isValid)
+        }
+        let normalMenu = buildStatusMenu()
+        precondition(normalMenu.items.contains { $0.title == "推迟休息" && $0.submenu?.items.count == 3 })
+        precondition(normalMenu.items.contains { $0.title == "临时休息" && $0.submenu?.items.count == 4 })
+        precondition(normalMenu.items.contains { $0.title == "免打扰" && $0.submenu?.items.count == 5 })
+        let prevReason = pauseReason
+        pauseReason = .recording
+        let pausedMenu = buildStatusMenu()
+        precondition(pausedMenu.items.contains { $0.title == "本次忽略（继续计时）" })
+        pauseReason = prevReason
+
+        // #9 All 4 offline procedural soundscapes synthesize valid non-empty PCM WAVs
+        for pack in SoundPack.allCases {
+            precondition(soundSynth.wavData(for: pack).count > 40_000)
+        }
+
+        // #4 Smart idle return toast + undo button wiring
+        var undoFired = false
+        let prevUndo = returnToast.onUndo
+        returnToast.onUndo = { undoFired = true }
+        returnToast.show(awayMinutes: 8, in: area, positioner: { _, _ in }, verifying: true)
+        precondition(returnToast.titleLabel.stringValue == "已离开 8 分钟")
+        returnToast.undoButton.performClick(nil)
+        precondition(undoFired)
+        returnToast.onUndo = prevUndo
+
+        // Optional native screenshot export for P0/P1 visual QA
+        if let dir = ProcessInfo.processInfo.environment["INTERLUDE_P0P1_DIR"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            func saveBmp(_ bmp: NSBitmapImageRep?, _ name: String) {
+                guard let png = bmp?.representation(using: .png, properties: [:]) else { return }
+                try? png.write(to: URL(fileURLWithPath: "\(dir)/\(name)"))
+            }
+            saveBmp(cursorPill.renderForCapture(seconds: 5, lesson: "远眺放松", flowWaiting: false, dark: true), "cursor-5s-dark.png")
+            saveBmp(cursorPill.renderForCapture(seconds: 5, lesson: "远眺放松", flowWaiting: false, dark: false), "cursor-5s-light.png")
+            saveBmp(cursorPill.renderForCapture(seconds: 0, lesson: "远眺放松", flowWaiting: true, dark: true), "cursor-flow-dark.png")
+            saveBmp(cursorPill.renderForCapture(seconds: 0, lesson: "远眺放松", flowWaiting: true, dark: false), "cursor-flow-light.png")
+            saveBmp(returnToast.renderForCapture(awayMinutes: 8, dark: true), "return-toast-dark.png")
+            saveBmp(returnToast.renderForCapture(awayMinutes: 8, dark: false), "return-toast-light.png")
+            for (dark, suffix) in [(true, "dark"), (false, "light")] {
+                let sz = NSSize(width: 88, height: 72)
+                for st in MenuIconState.allCases {
+                    let bmp = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 176, pixelsHigh: 144, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                    bmp.size = sz
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bmp)
+                    if let ctx = NSGraphicsContext.current?.cgContext {
+                        ctx.scaleBy(x: 4.0, y: 4.0)
+                        MenuIconRenderer.draw(state: st, in: NSRect(x: 0, y: 0, width: 22, height: 18), tint: dark ? .white : NSColor(srgbRed: 20/255, green: 22/255, blue: 26/255, alpha: 1))
+                    }
+                    NSGraphicsContext.restoreGraphicsState()
+                    saveBmp(bmp, "menu-\(st.rawValue)-\(suffix).png")
+                }
+            }
+        }
+        print("PASS: P0/P1 native checks (stealth sharingType=.none, screen recording zero-FP, flow protection, cursor clamp, Carbon hotkeys=\(registered), 4 menu states & submenus, 4 soundscapes, smart idle return toast)")
     }
 
     private func verifyMutedMeetings() {
@@ -1416,7 +2087,8 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        uncover()
+        if !exitingCurtains.isEmpty { finishPendingUncover(restoreMainIfNeeded: false) }
+        uncover(animated: false)
         started = false
         pauseReason = .none
         meetingName = ""

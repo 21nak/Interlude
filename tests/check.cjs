@@ -133,7 +133,7 @@ scenario('右下角小窗默认关闭，设置可取消并保存，临时切换�
   await click('resume');await click('windowMode');await click('swap')
   assert.deepEqual(await inspect(()=>[session.compact,prefs.compact,events.filter(event=>event.command==='lock').length]),[true,false,1])
   await click('skip');await click('eye');assert.equal(await inspect(()=>session.compact),false)
-  await click('skip');await click('settings');await click('tabLessons');await page.check('#compact');await click('save')
+  await seek(3.2);await click('skip');await click('settings');await click('tabLessons');await page.check('#compact');await click('save')
   await page.reload();await inspect(()=>{deadline=Date.now()-1;tick(true)})
   assert.deepEqual(await inspect(()=>events.find(event=>event.command==='lock')),{command:'lock',compact:true})
   await seek(26);assert.equal(await inspect(()=>session.completed && session.compact),true)
@@ -215,11 +215,11 @@ scenario('重开后恢复专注和手动暂停，过期不补锁',async({page,in
   await inspect(()=>{held=null;deadline=Date.now()-1000;notify()});await page.reload()
   assert.equal(await inspect(()=>!session && remaining()>1495),true)
 })
-scenario('试练退出保留专注，暂停时推迟不擅自开始',async({inspect,click,page})=>{
+scenario('试练退出保留专注，暂停时推迟不擅自开始',async({inspect,click,page,seek})=>{
   await inspect(()=>{deadline=Date.now()+488000})
-  await click('foot');await page.keyboard.press('Escape')
+  await click('foot');await page.keyboard.press('Escape');await page.keyboard.press('Escape')
   assert.equal(await inspect(()=>remaining()),488)
-  await click('hold');await click('eye');assert.equal(await page.locator('[data-act=later]').isVisible(),false);await click('skip')
+  await click('hold');await click('eye');assert.equal(await page.locator('[data-act=later]').isVisible(),false);await seek(3.2);await click('skip')
   assert.equal(await inspect(()=>held!==null && remaining()===488 && today().length===0),true)
 })
 scenario('会议免打扰跨重启，到时自动继续',async({page,inspect,click})=>{
@@ -247,7 +247,7 @@ scenario('离席、睡眠、会议交叠只冻结一次，恢复精确到原剩�
   for (const snapshot of result.snapshots) assert.deepEqual(snapshot,[378,0,null,'06:18'])
   assert.deepEqual(result.left,[378,90000,null]);assert.equal(result.after,373)
 })
-scenario('会议开始立即撤销预告和提醒，已进入预告的剩余秒数不变',async({inspect,page})=>{
+scenario('会议开始立即撤销预告和提醒，恢复时补足收尾缓冲避免瞬间弹窗',async({inspect,page})=>{
   await page.addInitScript(()=>{
     window.signals=[]
     window.webkit={messageHandlers:{interlude:{postMessage:message=>signals.push(message)}}}
@@ -262,7 +262,7 @@ scenario('会议开始立即撤销预告和提醒，已进入预告的剩余秒�
     setActivity('');tick(true)
     return [state,remaining(),warning,signals.at(-1).deadline-now,signals.some(item=>item.command==='lock' || item.command==='reminder')]
   })
-  assert.deepEqual(result,[[0,0,false,6,null,'会议中 · 计时已暂停'],6,true,6000,false])
+  assert.deepEqual(result,[[0,0,false,6,null,'会议中 · 计时已暂停'],17,false,17000,false])
 })
 scenario('会议结束不解除手动暂停，免打扰到期不越过离席',async({inspect,click})=>{
   await inspect(()=>{deadline=Date.now()+378000})
@@ -325,15 +325,15 @@ scenario('免打扰面板自动暂停选项即时生效、重启保留，布局�
     window.webkit={messageHandlers:{interlude:{postMessage:message=>{if(message.command==='schedule') window.latest=message}}}}
   })
   await page.reload();await click('meeting')
-  assert.deepEqual(await inspect(()=>[latest.detectMeetings,latest.idleMinutes]),[true,5])
+  assert.deepEqual(await inspect(()=>[latest.detectScreenRecording,latest.detectMeetings,latest.detectCamera,latest.detectVideo,latest.idleMinutes,prefs.smartIdleReset]),[true,true,true,true,5,true])
   for (const height of [388,468]) {
     await page.setViewportSize({width:356,height})
     assert.equal(await inspect(()=>modal.scrollHeight<=modal.clientHeight && modal.scrollWidth<=modal.clientWidth),true)
   }
-  await page.uncheck('#detectMeetings');await page.selectOption('#idleMinutes','0')
-  assert.deepEqual(await inspect(()=>[latest.detectMeetings,latest.idleMinutes]),[false,0])
+  await page.uncheck('#detectScreenRecording');await page.uncheck('#detectMeetings');await page.uncheck('#detectCamera');await page.uncheck('#detectVideo');await page.uncheck('#smartIdleReset');await page.selectOption('#idleMinutes','0')
+  assert.deepEqual(await inspect(()=>[latest.detectScreenRecording,latest.detectMeetings,latest.detectCamera,latest.detectVideo,latest.idleMinutes,prefs.smartIdleReset]),[false,false,false,false,0,false])
   await page.selectOption('#idleMinutes','3');await page.reload();await click('meeting')
-  assert.deepEqual(await inspect(()=>[byId('detectMeetings').checked,byId('idleMinutes').value,latest.idleMinutes]),[false,'3',3])
+  assert.deepEqual(await inspect(()=>[byId('detectScreenRecording').checked,byId('detectMeetings').checked,byId('detectCamera').checked,byId('detectVideo').checked,byId('smartIdleReset').checked,byId('idleMinutes').value,latest.idleMinutes]),[false,false,false,false,false,'3',3])
 })
 scenario('训练时接通会议撤去遮罩，不误记完成，不丢失试练前的时间',async({inspect})=>{
   assert.deepEqual(await inspect(()=>{
@@ -435,7 +435,7 @@ scenario('刚好达到目标时预告，预告期间改长可继续原进度',as
     return [...before,warning,remaining(),session]
   }),[true,15,false,1495,null])
 })
-scenario('手动暂停和会中改时长只计算实际专注，恢复才开始超时预告',async({inspect})=>{
+scenario('手动暂停和会中改时长只计算实际专注，恢复补足缓冲后开始超时预告',async({inspect})=>{
   assert.deepEqual(await inspect(()=>{
     let now=Date.now();Date.now=()=>now
     prefs.minutes=60;deadline=now+40*60000;act('hold');now+=3600000
@@ -445,10 +445,12 @@ scenario('手动暂停和会中改时长只计算实际专注，恢复才开始�
     settings();byId('minutes').value=15;applySettings()
     const meeting=[remaining(),warning,session]
     now+=3600000;setActivity('')
+    const buffered=[remaining(),warning]
+    now+=2000;tick(true)
     const notice=[remaining(),warning]
     now+=15000;tick(true)
-    return [...manual,...meeting,...notice,remaining(),session]
-  }),[1800000,1800,false,15,false,null,15,true,900,null])
+    return [...manual,...meeting,...buffered,...notice,remaining(),session]
+  }),[1800000,1800,false,15,false,null,17,false,15,true,900,null])
 })
 scenario('拒绝时长可填 1–60 分钟，越界不保存，预告可拒绝且不重置提醒',async({page,inspect,click})=>{
   await click('settings')
@@ -566,7 +568,7 @@ scenario('小屏全键盘暂停、换练、静音与退出',async({page,click,in
   await page.keyboard.press('Space');assert.equal(await inspect(()=>session.paused!==null),true)
   await page.keyboard.press('n');await page.keyboard.press('m')
   assert.deepEqual(await inspect(()=>[session.kind,prefs.sound]),['foot',false])
-  await page.keyboard.press('Escape');assert.equal(await inspect(()=>session),null)
+  await page.keyboard.press('Escape');await page.keyboard.press('Escape');assert.equal(await inspect(()=>session),null)
 })
 scenario('镜像信号阻止弹窗，退出镜像后完整重计',async({inspect,click})=>{
   await click('foot')
@@ -675,9 +677,9 @@ scenario('提醒独立于专注暂停，同一时刻只出现一条，镜像和�
   await click('hold')
   assert.equal(await inspect(()=>{projecting(true);prefs.reminders[0].due=1;tick();projecting(false);tick();return nextReminderTime()>Date.now() && !byId('reminderBanner').matches(':popover-open')}),true)
 })
-scenario('锁屏优先，训练后补一条，唤醒和离席跳过错过的提醒',async({inspect,click})=>{
+scenario('锁屏优先，训练后补一条，唤醒和离席跳过错过的提醒',async({inspect,click,seek})=>{
   assert.equal(await inspect(()=>{prefs.reminders[0].due=1;deadline=Date.now()+6000;tick();return byId('reminderBanner').matches(':popover-open')}),false)
-  await click('start');await click('skip')
+  await click('start');await seek(3.2);await click('skip')
   assert.equal(await inspect(()=>{tick();return byId('reminderBanner').matches(':popover-open')}),true)
   assert.equal(await inspect(()=>{
     byId('reminderBanner').hidePopover();reminderCooldown=0
@@ -971,7 +973,7 @@ scenario('自动更新显示下载、待重启和失败状态，不打断专注�
   assert.equal(await page.locator('#updateBadge').count(),0)
   assert.deepEqual(await inspect(()=>[deadline,prefs.reminders[0].due]),before)
 })
-scenario('匿名检查失败或限流不误报最新版，允许手动打开发布页，训练中不弹窗',async({page,click,inspect})=>{
+scenario('匿名检查失败或限流不误报最新版，允许手动打开发布页，训练中不弹窗',async({page,click,inspect,seek})=>{
   await click('help');assert.equal(await page.locator('[data-act=updates]').count(),0)
   await page.addInitScript(()=>{
     window.events=[]
@@ -994,7 +996,7 @@ scenario('匿名检查失败或限流不误报最新版，允许手动打开发�
     setUpdateState({...updateState,outcome:'available',available:'1.0.0'});showUpdates()
     return [session.kind,modal.open]
   }),['eye',false])
-  await click('skip');assert.equal(await page.locator('#updateBadge').isVisible(),true)
+  await seek(3.2);await click('skip');assert.equal(await page.locator('#updateBadge').isVisible(),true)
 })
 scenario('更新限流期间保留发布入口，等待结束后恢复手动检查',async({page,click,inspect})=>{
   await page.addInitScript(()=>{
@@ -1033,7 +1035,7 @@ scenario('Windows 托盘接口使用 WebView2，提醒和开机自启发往本�
   await click('eye');await seek(25)
   assert.ok(await inspect(()=>session.completed && events.some(event=>event.command==='lock')))
   assert.equal(await page.locator('#restClock').innerText(),'04:35')
-  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape');await page.keyboard.press('Escape')
   assert.deepEqual(await inspect(()=>events.slice(-2).map(event=>event.command)),['unlock','schedule'])
   await click('help')
   assert.match(await page.locator('dialog').innerText(),/托盘图标/)
@@ -1177,6 +1179,281 @@ scenario('Windows 副屏 backdrop.html 切图同步壁纸地名简介与明暗�
   await inspect(()=>sync({photo:'scenery/afternoon-08.webp',counter:'04:10'}))
   await page.waitForSelector('img[src="scenery/afternoon-08.webp"]')
   assert.deepEqual(await inspect(()=>[document.getElementById('place').textContent,document.body.dataset.topTone]),['基西拉岛','bright'])
+})
+scenario('预告支持 +1/+5/+15 多档延后、自定义推迟、立即休息与跳过本轮',async({inspect})=>{
+  const result=await inspect(()=>{
+    let now=Date.now()
+    Date.now=()=>now
+    prefs.sound=false
+    prefs.minutes=25;prefs.notice=15;prefs.snooze=5
+    scheduleFocus(15000,interval()-15000)
+    declineNotice(deadline,1)
+    const after1=[remaining(),warning]
+    now+=45000;tick()
+    const reWarned=[remaining(),warning]
+    declineNotice(deadline,5)
+    const after5=remaining()
+    now+=285000;tick()
+    declineNotice(deadline,15)
+    const after15=remaining()
+    now+=885000;tick()
+    skipNotice(deadline)
+    const afterSkip=[remaining(),session,today().length]
+    scheduleFocus(15000,interval()-15000,true)
+    startNoticeBreak(deadline)
+    const afterRestart=[remaining(),session,restartAfterNotice]
+    scheduleFocus(15000,interval()-15000,false)
+    startNoticeBreak(deadline)
+    const startedKind=session?.kind || null
+    finish('skip')
+    return {after1,reWarned,after5,after15,afterSkip,afterRestart,startedKind}
+  })
+  assert.deepEqual(result,{
+    after1:[60,false],reWarned:[15,true],after5:300,after15:900,
+    afterSkip:[1500,null,0],afterRestart:[1500,null,false],startedKind:'eye'
+  })
+})
+scenario('视频输入、视频播放与会议交叠单次冻结，休息中自动跳过，本次忽略可临时恢复',async({page,inspect,click})=>{
+  await page.addInitScript(()=>{
+    window.cmds=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:m=>cmds.push(m)}}}
+  })
+  await page.reload()
+  const overlap=await inspect(()=>{
+    let now=Date.now()
+    Date.now=()=>now
+    prefs.sound=false
+    deadline=now+378000;prefs.reminders[0].due=now+90000
+    const labels=[]
+    for (const r of ['camera','video','meeting','video','idle']) {
+      setActivity(r,now,r==='meeting'?'飞书':'')
+      now+=600000;tick(true)
+      labels.push([app.querySelector('.work .dim').textContent,remaining()])
+    }
+    setActivity('',now);tick(true)
+    return {labels,resumed:remaining(),remDue:prefs.reminders[0].due-now}
+  })
+  assert.deepEqual(overlap.labels,[
+    ['视频输入中 · 计时已暂停',378],['视频播放中 · 计时已暂停',378],['飞书会议中 · 计时已暂停',378],
+    ['视频播放中 · 计时已暂停',378],['离席中 · 计时已暂停',378]
+  ])
+  assert.equal(overlap.resumed,378)
+  assert.equal(overlap.remDue,90000)
+
+  // Auto-skip active training on camera & video
+  for (const r of ['camera','video']) {
+    const skipped=await page.evaluate(reason=>{
+      prefs.sound=false;deadline=Date.now()+356000;start('foot');setActivity(reason);tick(true)
+      const out=[session,remaining(),today().length,pauseReason]
+      setActivity('');return out
+    },r)
+    assert.deepEqual(skipped,[null,356,0,r])
+  }
+
+  // "本次忽略" escape hatch resumes immediately, ignores same episode, and re-arms after episode ends
+  await inspect(()=>{
+    prefs.sound=false;deadline=Date.now()+6000;setActivity('video')
+  })
+  assert.equal(await page.locator('[data-act=ignoreActivity]').isVisible(),true)
+  await click('ignoreActivity')
+  const afterIgnore=await inspect(()=>{
+    const resumed=[pauseReason,remaining()>=17,cmds.some(c=>c.command==='ignoreActivity')]
+    setActivity('video')
+    const stayedUnpaused=pauseReason===''
+    setActivity('')
+    setActivity('camera')
+    const rearmed=pauseReason==='camera'
+    setActivity('')
+    return {resumed,stayedUnpaused,rearmed}
+  })
+  assert.deepEqual(afterIgnore,{resumed:['',true,true],stayedUnpaused:true,rearmed:true})
+})
+scenario('#1/#2/#3/#4/#7/#9 批量体验优化：打字暂缓、录屏暂停、页内多档延后与防误触、智能离席、临时休息、4套声景（且无5/6/8）',async({page,inspect,click,seek})=>{
+  await page.addInitScript(()=>{
+    window.sent=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:m=>sent.push(m)}}}
+  })
+  await page.reload()
+
+  // Verify default-ON prefs & zero #5/#6/#8
+  assert.deepEqual(await inspect(()=>[
+    prefs.flowProtect,prefs.hideInScreenCapture,prefs.detectScreenRecording,prefs.exitGuard,
+    prefs.smartIdleReset,prefs.globalHotkeys,prefs.cursorCountdown,prefs.soundPack,
+    'longBreak' in prefs,'focusApps' in prefs,'coalesceReminders' in prefs
+  ]),[true,true,true,true,true,true,true,'bowl',false,false,false])
+
+  // #1 Flow Protection: defers scheduled break at 0s while flowDeferred=true; immediate break & notice-start bypass it!
+  const flowRes=await inspect(()=>{
+    prefs.sound=false;flowDeferred=true;deadline=Date.now()-1;tick(true)
+    const deferred=!session
+    startImmediateBreak()
+    const bypassed=!!session
+    finish('skip')
+    flowDeferred=true;deadline=Date.now()-1;tick(true)
+    flowDeferred=false;tick(true)
+    const released=!!session
+    finish('skip')
+    return {deferred,bypassed,released}
+  })
+  assert.deepEqual(flowRes,{deferred:true,bypassed:true,released:true})
+
+  // #2 Screen recording pause: single freeze, auto-skip during break, "本次忽略" escape hatch
+  const recRes=await inspect(()=>{
+    let now=Date.now();Date.now=()=>now
+    prefs.sound=false;deadline=now+356000;start('foot');setActivity('recording',now);tick(true)
+    const label=app.querySelector('.work .dim').textContent
+    const autoSkipped=[session,remaining(),today().length,pauseReason]
+    now+=600000;setActivity('',now);tick(true)
+    return {label,autoSkipped,after:remaining()}
+  })
+  assert.equal(recRes.label,'录屏/共享中 · 计时已暂停')
+  assert.deepEqual(recRes.autoSkipped,[null,356,0,'recording'])
+  assert.equal(recRes.after,356)
+
+  // #3 In-break multi-tier snooze (+1 / +5 & custom +10) + 3s skip guard + double-Esc + zero-friction waiting + exitGuard off
+  await inspect(()=>{prefs.sound=false;prefs.snooze=5;prefs.exitGuard=true;deadline=Date.now()+600000;start('eye')})
+  assert.equal(await page.locator('[data-act=skip]').isDisabled(),true)
+  assert.match(await page.locator('[data-act=skip]').innerText(),/提前结束 \(3\)/)
+  assert.equal(await page.locator('[data-act=later1]').isDisabled(),false)
+  assert.equal(await page.locator('[data-act=later]').isDisabled(),false)
+  await click('later1')
+  assert.equal(await inspect(()=>!session && remaining()===60),true)
+
+  // Double-Esc guard
+  await inspect(()=>{prefs.snooze=10;start('eye')})
+  assert.equal(await page.locator('[data-act=later]').innerText(),'+10 分')
+  await page.keyboard.press('Escape')
+  assert.equal(await inspect(()=>!!session && !byId('escHint').hidden),true)
+  await page.keyboard.press('Escape')
+  assert.equal(await inspect(()=>!session),true)
+
+  // Waiting state has ZERO resistance (single Esc returns immediately)
+  await inspect(()=>{start('eye')});await seek(301)
+  assert.equal(await inspect(()=>session?.scene),'waiting')
+  await page.keyboard.press('Escape')
+  assert.equal(await inspect(()=>!session),true)
+
+  // Turning exitGuard OFF restores immediate single-click & single-Esc exit at 0s
+  await click('settings');await click('tabTempo');await page.uncheck('#exitGuard');await click('save')
+  await inspect(()=>start('eye'))
+  assert.equal(await page.locator('[data-act=skip]').isDisabled(),false)
+  await page.keyboard.press('Escape')
+  assert.equal(await inspect(()=>!session),true)
+  await click('settings');await click('tabTempo');await page.check('#exitGuard');await click('save')
+
+  // #4 Smart Idle Return: away >= breakMinutes resets fresh focus + emits idleReset + undo restores previous time; away < breakMinutes silently resumes
+  const idleRes=await inspect(()=>{
+    let now=Date.now();Date.now=()=>now
+    prefs.breakMinutes=5;prefs.smartIdleReset=true
+    // Short away (3m < 5m) -> silent resume, NO reset
+    deadline=now+420000;sent.splice(0)
+    setActivity('idle',now);now+=180000;setActivity('',now)
+    const shortRes=[remaining(),sent.some(m=>m.command==='idleReset')]
+    // Long away (7m >= 5m) -> auto-reset to 25:00 + emit idleReset + undo restores 420s!
+    deadline=now+420000;prefs.reminders[0].due=now+60000;sent.splice(0)
+    setActivity('idle',now);now+=420000;setActivity('',now)
+    const longRes=[remaining(),sent.find(m=>m.command==='idleReset')?.awayMinutes,prefs.reminders[0].due>now]
+    undoSmartIdleReset(now)
+    const undone=remaining()
+    return {shortRes,longRes,undone}
+  })
+  assert.deepEqual(idleRes,{shortRes:[420,false],longRes:[1500,7,true],undone:420})
+
+  // #7 Ad-hoc break (does NOT alter prefs.breakMinutes; skipping early preserves original focus) & deferFocus
+  const adHocRes=await inspect(()=>{
+    prefs.breakMinutes=5;deadline=Date.now()+800000
+    deferFocus(5)
+    const deferred=remaining()
+    startAdHocBreak(2)
+    const adHocLimit=[session.limit,prefs.breakMinutes]
+    finish('skip')
+    return {deferred,adHocLimit,afterSkip:remaining(),savedBreak:prefs.breakMinutes}
+  })
+  assert.ok(adHocRes.deferred>=1098 && adHocRes.deferred<=1101)
+  assert.deepEqual(adHocRes.adHocLimit,[120,5])
+  assert.ok(adHocRes.afterSkip>=1095)
+  assert.equal(adHocRes.savedBreak,5)
+
+  // #9 Soundscapes persistence + schedule/reminder payload + settings layout fits 356x388 & 356x468
+  await click('settings')
+  for (const h of [388,468]) {
+    await page.setViewportSize({width:356,height:h})
+    for (const tab of ['tabClock','tabLessons','tabTempo','tabHours']) {
+      await click(tab)
+      assert.equal(await inspect(()=>{const s=document.querySelector('.sheet:not([hidden])');return s.scrollHeight<=s.clientHeight && modal.scrollHeight<=modal.clientHeight}),true,`${tab}@${h}`)
+    }
+  }
+  await click('tabLessons');await page.check('#sound');await page.selectOption('#soundPack','wood')
+  await click('tabClock');await page.uncheck('#cursorCountdown')
+  await click('tabTempo');await page.uncheck('#globalHotkeys');await click('save')
+  await page.reload()
+  assert.deepEqual(await inspect(()=>[prefs.soundPack,prefs.cursorCountdown,prefs.globalHotkeys]),['wood',false,false])
+})
+scenario('Apple Design 休息进退动效：零闪烁延迟 home()、分层退场类、中途打断与减弱动态降级',async ({page,inspect,seek})=>{
+  const sent=[]
+  await page.addInitScript(()=>{
+    window.nativeExitTransition=true
+    window.sent=[]
+    window.webkit={messageHandlers:{interlude:{postMessage:m=>window.sent.push(m)}}}
+  })
+  await page.reload()
+  await page.setViewportSize({width:1280,height:800})
+  await inspect(()=>{prefs.sound=false;start('eye')})
+  assert.equal(await inspect(()=>document.body.classList.contains('entering')),true)
+  // Reach rest waiting state and exit via returnFromRest() -> .exiting active, NO .panel flash, unlock before schedule
+  await seek(301)
+  assert.equal(await inspect(()=>session?.scene),'waiting')
+  const exitState=await inspect(()=>{
+    window.sent.splice(0)
+    returnFromRest()
+    home()
+    tick()
+    const cmds=window.sent.map(m=>m.command)
+    const unlockMsg=window.sent.find(m=>m.command==='unlock')
+    return {
+      exiting:document.body.classList.contains('exiting'),
+      stillLocked:document.body.classList.contains('locked'),
+      hasPanel:!!app.querySelector('.panel'),
+      hasPlaque:!!byId('sceneryPlaque'),
+      unlockAnimated:unlockMsg?.animated===true,
+      cmds:cmds.slice(-2)
+    }
+  })
+  assert.deepEqual(exitState,{exiting:true,stillLocked:true,hasPanel:false,hasPlaque:true,unlockAnimated:true,cmds:['unlock','schedule']})
+  // Native finalizeUnlock() restores clean panel after curtain fades out
+  const afterFinalize=await inspect(()=>{
+    finalizeUnlock()
+    return {exiting:document.body.classList.contains('exiting'),locked:document.body.classList.contains('locked'),hasPanel:!!app.querySelector('.panel')}
+  })
+  assert.deepEqual(afterFinalize,{exiting:false,locked:false,hasPanel:true})
+
+  // Mid-flight interruption: start('foot') before finalizeUnlock() cancels exit cleanly
+  const interrupted=await inspect(()=>{
+    start('eye')
+    finish('skip')
+    const midExiting=document.body.classList.contains('exiting')
+    start('foot')
+    finalizeUnlock()
+    return {midExiting,exiting:document.body.classList.contains('exiting'),kind:session?.kind,hasPanel:!!app.querySelector('.panel')}
+  })
+  assert.deepEqual(interrupted,{midExiting:true,exiting:false,kind:'foot',hasPanel:false})
+
+  // Reduced-motion fallback: uses pure opacity exitReduced with zero scale/blur/translate
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.reload()
+  await page.setViewportSize({width:1280,height:800})
+  const reducedRes=await inspect(()=>{
+    prefs.sound=false;start('eye');session.start=performance.now()-40000;render()
+    const entering=document.body.classList.contains('entering')
+    finish('skip')
+    const headerStyle=getComputedStyle(app.querySelector('header'))
+    const mainStyle=getComputedStyle(app)
+    return {entering,exiting:document.body.classList.contains('exiting'),headerAnim:headerStyle.animationName,mainAnim:mainStyle.animationName}
+  })
+  assert.equal(reducedRes.entering,false)
+  assert.equal(reducedRes.exiting,true)
+  assert.equal(reducedRes.headerAnim,'exitReduced')
+  assert.equal(reducedRes.mainAnim,'none')
 })
 async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})

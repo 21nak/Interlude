@@ -3,12 +3,19 @@ import CoreGraphics
 import Foundation
 
 enum PauseReason: String {
-    case none = "", meeting, idle, sleep
+    case none = "", recording, meeting, camera, video, idle, sleep
 
-    static func current(meeting: Bool, idleMinutes: Int, inactiveSeconds: Double, training: Bool) -> Self {
+    static func current(recording: Bool = false, meeting: Bool, camera: Bool = false, video: Bool = false, idleMinutes: Int, inactiveSeconds: Double, training: Bool) -> Self {
+        if recording { return .recording }
         if meeting { return .meeting }
+        if camera { return .camera }
+        if video { return .video }
         if !training && idleMinutes > 0 && inactiveSeconds >= Double(idleMinutes * 60) { return .idle }
         return .none
+    }
+
+    var isMediaOrMeeting: Bool {
+        self == .recording || self == .meeting || self == .camera || self == .video
     }
 
     static var inactiveSeconds: Double {
@@ -22,12 +29,15 @@ struct MeetingAudio: Sendable {
         "us.zoom.xos", "us.zoom.caphost", "com.cisco.webexmeetingsapp", "com.apple.facetime"
     ]
     private static let messengers = [
-        "com.dingtalk.mac", "com.electron.lark", "com.bytedance.lark", "com.tencent.xinwechat",
+        "com.dingtalk.mac", "com.alibaba.dingtalkmac", "com.electron.lark", "com.bytedance.lark", "com.tencent.xinwechat",
         "com.tencent.weworkmac", "com.microsoft.teams", "com.microsoft.teams2", "com.cisco.webex2", "com.tinyspeck.slackmacgap"
     ]
     private static let browsers = [
         "com.google.chrome", "com.microsoft.edgemac", "com.apple.safari", "com.apple.webkit.gpu",
-        "org.mozilla.firefox", "com.brave.browser", "company.thebrowser.browser"
+        "org.mozilla.firefox", "com.brave.browser", "company.thebrowser.browser",
+        "com.citrolabs.ego.lite", "com.citrolabs.ego", "company.thebrowser.dia",
+        "com.vivaldi.vivaldi", "com.operasoftware.opera", "org.chromium.chromium",
+        "com.kagi.kagimacos", "app.zen-browser.zen", "io.github.zen-browser.zen"
     ]
     let client: String
     let input: Bool
@@ -122,12 +132,22 @@ struct MeetingState {
     }
 }
 
+struct ActivityReading: Sendable {
+    let recording: Bool
+    let meeting: Bool
+    let camera: Bool
+    let video: Bool
+}
+
 @MainActor
 final class MeetingMonitor {
     let supported = MeetingAudio.supported
     private var state = MeetingState()
+    private var recordingState = MediaDebounceState(enterDelay: 3.0, exitDelay: 4.0)
+    private var cameraState = MediaDebounceState(enterDelay: 0.0, exitDelay: 3.0)
+    private var videoState = MediaDebounceState(enterDelay: 3.0, exitDelay: 4.0)
     var appName: String { state.activeApp?.rawValue ?? "" }
-    private var reading: Bool?
+    private var reading: ActivityReading?
     private var nextCheck: TimeInterval = 0
     private var pending: Task<Void, Never>?
 
@@ -135,23 +155,43 @@ final class MeetingMonitor {
         pending?.cancel()
         pending = nil
         state = MeetingState()
+        recordingState = MediaDebounceState(enterDelay: 3.0, exitDelay: 4.0)
+        cameraState = MediaDebounceState(enterDelay: 0.0, exitDelay: 3.0)
+        videoState = MediaDebounceState(enterDelay: 3.0, exitDelay: 4.0)
         reading = nil
         nextCheck = 0
     }
 
-    func meetingActive() -> Bool? {
-        guard supported else { return false }
+    func sampleActivity(detectRecording: Bool, detectMeetings: Bool, detectCamera: Bool, detectVideo: Bool) -> ActivityReading? {
+        if !detectRecording && !detectMeetings && !detectCamera && !detectVideo {
+            return ActivityReading(recording: false, meeting: false, camera: false, video: false)
+        }
         let now = ProcessInfo.processInfo.systemUptime
         if pending == nil && now >= nextCheck {
             nextCheck = now + 1.5
-            let running = DesktopMeetings.runningClients()
+            let running = detectMeetings && supported ? DesktopMeetings.runningClients() : [:]
+            let apps = (detectVideo || detectRecording) ? VideoPlaybackDetector.runningAppInfos() : [:]
+            let checkRec = detectRecording
+            let checkMeeting = detectMeetings && supported
+            let checkCamera = detectCamera
+            let checkVideo = detectVideo
             pending = Task {
-                let (clients, desktop) = await Task.detached(priority: .utility) {
-                    let streams = MeetingAudio.activeClients()
-                    return (streams, DesktopMeetings.observe(running, audio: streams))
+                let sampled = await Task.detached(priority: .utility) { () -> ([MeetingAudio], [MeetingApp: MeetingEvidence], Bool, Bool, Bool) in
+                    let streams = checkMeeting ? MeetingAudio.activeClients() : []
+                    let desktop = checkMeeting ? DesktopMeetings.observe(running, audio: streams) : [:]
+                    let rawCamera = checkCamera ? CameraInputDetector.isCameraActive() : false
+                    let snap = (checkVideo || checkRec) ? VideoPlaybackDetector.captureSnapshot(runningApps: apps) : nil
+                    let rawRec = checkRec && snap != nil ? ScreenRecordingDetector.evaluate(snapshot: snap!).active : false
+                    let rawVideo = checkVideo && snap != nil ? VideoPlaybackDetector.evaluate(snapshot: snap!).active : false
+                    return (streams, desktop, rawRec, rawCamera, rawVideo)
                 }.value
                 guard !Task.isCancelled else { return }
-                reading = state.sample(clients, desktop: desktop, now: ProcessInfo.processInfo.systemUptime)
+                let ts = ProcessInfo.processInfo.systemUptime
+                let r = checkRec ? recordingState.sample(sampled.2, now: ts) : false
+                let m = checkMeeting ? state.sample(sampled.0, desktop: sampled.1, now: ts) : false
+                let c = checkCamera ? cameraState.sample(sampled.3, now: ts) : false
+                let v = checkVideo ? videoState.sample(sampled.4, now: ts) : false
+                reading = ActivityReading(recording: r, meeting: m, camera: c, video: v)
                 pending = nil
             }
         }

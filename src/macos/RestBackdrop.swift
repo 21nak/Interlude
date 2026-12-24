@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import ImageIO
 
 struct SceneryCaption: Equatable {
@@ -29,6 +30,7 @@ final class RestBackdrop: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        layerUsesCoreImageFilters = true
         layer?.backgroundColor = NSColor(srgbRed: 16/255, green: 19/255, blue: 25/255, alpha: 1).cgColor
 
         photo.frame = bounds
@@ -178,6 +180,56 @@ final class RestBackdrop: NSView {
         placeLabel.frame = NSRect(x: marginX + 16, y: y, width: maxW - 16, height: placeH)
         let totalH = (y + placeH) - marginY
         plaqueRule.frame = NSRect(x: marginX, y: marginY + 2, width: 1.5, height: max(24, totalH - 4))
+    }
+
+    func animateEnter(reducedMotion: Bool, duration: TimeInterval) {
+        guard !reducedMotion else { return }
+        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 1.028
+        scale.toValue = 1.0
+        scale.duration = duration
+        scale.timingFunction = timing
+        photo.add(scale, forKey: "enterScale")
+    }
+
+    func animateExit(reducedMotion: Bool, duration: TimeInterval) {
+        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let overlays: [NSView] = [countdown, plaqueRule, placeLabel, regionLabel, introLabel]
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = reducedMotion ? min(0.18, duration) : min(0.22, duration * 0.5)
+            ctx.timingFunction = timing
+            for view in overlays where !view.isHidden {
+                view.animator().alphaValue = 0
+                if !reducedMotion {
+                    var f = view.frame
+                    f.origin.y -= 4
+                    view.animator().frame = f
+                }
+            }
+        }
+        guard !reducedMotion else { return }
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 1.0
+        scale.toValue = 1.032
+        scale.duration = duration
+        scale.timingFunction = timing
+        scale.fillMode = .forwards
+        scale.isRemovedOnCompletion = false
+        photo.add(scale, forKey: "exitScale")
+        if let blur = CIFilter(name: "CIGaussianBlur") {
+            blur.name = "exitBlur"
+            blur.setValue(0.0, forKey: kCIInputRadiusKey)
+            photo.filters = [blur]
+            let blurAnim = CABasicAnimation(keyPath: "filters.exitBlur.inputRadius")
+            blurAnim.fromValue = 0.0
+            blurAnim.toValue = 8.0
+            blurAnim.duration = duration
+            blurAnim.timingFunction = timing
+            blurAnim.fillMode = .forwards
+            blurAnim.isRemovedOnCompletion = false
+            photo.add(blurAnim, forKey: "exitBlurRadius")
+        }
     }
 
     func display(_ path: String, caption nextCaption: SceneryCaption? = nil) {
