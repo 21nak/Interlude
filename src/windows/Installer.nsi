@@ -95,6 +95,7 @@ FunctionEnd
   Delete "$INSTDIR\web\scenery\evening-??.webp"
   Delete "$INSTDIR\web\scenery\night-??.webp"
   Delete "$INSTDIR\web\scenery\CREDITS.txt"
+  Delete "$INSTDIR\web\scenery\meta.js"
   RMDir "$INSTDIR\web\scenery"
   RMDir "$INSTDIR\web"
   Delete "$INSTDIR\Uninstall.exe"

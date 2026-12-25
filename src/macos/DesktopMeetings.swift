@@ -6,7 +6,7 @@ enum MeetingApp: String, CaseIterable, Sendable {
 
     init?(client: String) {
         switch client {
-        case "com.dingtalk.mac", "com.dingtalk.meeting", "com.dingtalk.meetingbuddy": self = .dingTalk
+        case "com.dingtalk.mac", "com.alibaba.dingtalkmac", "com.dingtalk.meeting", "com.dingtalk.meetingbuddy": self = .dingTalk
         case "com.electron.lark", "com.bytedance.lark": self = .feishu
         case "com.tencent.meeting", "com.tencent.wemeet": self = .tencent
         default: return nil
@@ -161,6 +161,7 @@ struct DesktopMeetings {
         if executable.hasSuffix("/TencentMeeting.app/Contents/MacOS/TencentMeeting") { return ("com.tencent.meeting", false) }
         if executable.hasSuffix("/DingTalk.app/Contents/MacOS/DingTalk") { return ("com.dingtalk.mac", false) }
         if executable.hasSuffix("/Lark.app/Contents/MacOS/Feishu") { return ("com.electron.lark", false) }
+        if executable.lowercased().contains("/ego lite.app/") { return ("com.citrolabs.ego.lite", false) }
         return (bundle, false)
     }
 }

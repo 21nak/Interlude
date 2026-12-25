@@ -48,7 +48,18 @@ prefs.reminders=[{text:'喝口水吧',minutes:40,enabled:true,due:Date.now()+40*
 prefs.reminderSound=true
 prefs.reminderVolume=50
 prefs.detectMeetings=true
+prefs.detectCamera=true
+prefs.detectVideo=true
+prefs.detectScreenRecording=true
+prefs.hideInScreenCapture=true
+prefs.flowProtect=true
+prefs.exitGuard=true
+prefs.smartIdleReset=true
+prefs.globalHotkeys=true
+prefs.soundPack='bowl'
 prefs.idleMinutes=5
+const soundPacks=['bowl','bell','wood','classic']
+const soundPackLabels={bowl:'颂钵',bell:'清钟',wood:'木鱼',classic:'经典'}
 const idleOptions=[1,3,5,10,15,0]
 let meetingAvailable=true
 const maxReminders=6
@@ -78,6 +89,12 @@ const resumeOffset=Number.isSafeInteger(savedClock?.pausedAt) && savedClock.paus
 let pauseReason=''
 let meetingName=''
 let pausedAt=0
+let hadActivityPause=false
+let ignoredActivity=''
+let awayOrigin=null
+let undoIdleData=null
+let lastIdleReset=null
+let flowDeferred=false
 const timerNow=()=>pausedAt || Date.now()
 function restorePrefs() {
   let stored
@@ -93,6 +110,15 @@ function restorePrefs() {
   if (typeof stored.reminderSound==='boolean') prefs.reminderSound=stored.reminderSound
   if (reminderVolumes.includes(stored.reminderVolume)) prefs.reminderVolume=stored.reminderVolume
   if (typeof stored.detectMeetings==='boolean') prefs.detectMeetings=stored.detectMeetings
+  if (typeof stored.detectCamera==='boolean') prefs.detectCamera=stored.detectCamera
+  if (typeof stored.detectVideo==='boolean') prefs.detectVideo=stored.detectVideo
+  if (typeof stored.detectScreenRecording==='boolean') prefs.detectScreenRecording=stored.detectScreenRecording
+  if (typeof stored.hideInScreenCapture==='boolean') prefs.hideInScreenCapture=stored.hideInScreenCapture
+  if (typeof stored.flowProtect==='boolean') prefs.flowProtect=stored.flowProtect
+  if (typeof stored.exitGuard==='boolean') prefs.exitGuard=stored.exitGuard
+  if (typeof stored.smartIdleReset==='boolean') prefs.smartIdleReset=stored.smartIdleReset
+  if (typeof stored.globalHotkeys==='boolean') prefs.globalHotkeys=stored.globalHotkeys
+  if (soundPacks.includes(stored.soundPack)) prefs.soundPack=stored.soundPack
   if (idleOptions.includes(stored.idleMinutes)) prefs.idleMinutes=stored.idleMinutes
   if (typeof stored.log==='boolean') prefs.log=stored.log
   if (typeof stored.guided==='boolean') prefs.guided=stored.guided
@@ -189,8 +215,10 @@ function notify() {
   send('schedule',{
     deadline:held===null && !outside && !pausedAt && !presenting ? deadline : 0,
     meetingUntil,outside,manualHold:held!==null,reminderAt:nextReminderTime(),
-    notice:prefs.notice,snooze:prefs.snooze,lesson:lessons[next()].name,nextFocus:restartAfterNotice?prefs.minutes:0,
-    detectMeetings:prefs.detectMeetings,idleMinutes:prefs.idleMinutes
+    notice:prefs.notice,snooze:prefs.snooze,breakMinutes:prefs.breakMinutes,lesson:lessons[next()].name,nextFocus:restartAfterNotice?prefs.minutes:0,
+    detectScreenRecording:prefs.detectScreenRecording,detectMeetings:prefs.detectMeetings,detectCamera:prefs.detectCamera,detectVideo:prefs.detectVideo,
+    hideInScreenCapture:prefs.hideInScreenCapture,flowProtect:prefs.flowProtect,globalHotkeys:prefs.globalHotkeys,
+    soundPack:prefs.soundPack,idleMinutes:prefs.idleMinutes
   })
 }
 function nextReminderTime() {
@@ -205,26 +233,158 @@ function skipMissedReminders() {
   for (const item of missed) item.due=now+item.minutes*60000
   save()
 }
-function showReminder(text,minutes,preview=false) {
+const REMINDER_DROP_PATH='M14 2.6 C14.6 4.2 21.8 11.6 21.8 17.0 A7.8 7.8 0 0 1 6.2 17.0 C6.2 11.6 13.4 4.2 14 2.6 Z'
+const periodLabels={morning:'清晨风景',afternoon:'午后风景',evening:'傍晚风景',night:'夜间风景'}
+function resolveReminderIcon(text,explicit) {
+  if (['water','stand','eye','bell'].includes(explicit)) return explicit
+  const s=String(text || '').toLowerCase()
+  if (/水|饮|茶|咖啡|water|drink|cup/.test(s)) return 'water'
+  if (/站|起|走|伸|腰|背|活动|stand|stretch|walk/.test(s)) return 'stand'
+  if (/眼|眺|眨|目|视|eye|blink/.test(s)) return 'eye'
+  return 'bell'
+}
+function reminderGlyphMarkup(id,kind,size=22) {
+  if (kind==='water') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" data-gkind="water"><defs><clipPath id="${id}Clip"><path d="${REMINDER_DROP_PATH}"/></clipPath></defs><g clip-path="url(#${id}Clip)"><path class="g-back" d="M4 13 L24 13 V27.5 H4 Z" fill="currentColor" opacity=".14"/><path class="g-fill" d="M4 13 L24 13 V27.5 H4 Z" fill="currentColor" opacity=".90"/><path class="g-rim" d="M4 13 L24 13" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" opacity=".95"/></g><path d="${REMINDER_DROP_PATH}" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" opacity=".94"/></svg>`
+  }
+  if (kind==='stand') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" data-gkind="stand"><circle class="g-head" cx="14" cy="6.62" r="2.25" fill="currentColor" stroke="none"/><path class="g-torso" d="M11.35 10.30 L16.65 10.30 Q15.88 13.77 15.48 16.50 L12.52 16.50 Q12.12 13.77 11.35 10.30 Z" fill="currentColor" stroke="currentColor" stroke-width="1.25"/><path class="g-legL" d="M12.52 16.50 L11.98 20.65 L11.65 24.80" stroke-width="2.05"/><path class="g-legR" d="M15.48 16.50 L16.02 20.65 L16.35 24.80" stroke-width="2.05"/><path class="g-armL" d="M11.35 10.30 L10.16 13.96 L9.77 17.69" stroke-width="1.9"/><path class="g-armR" d="M16.65 10.30 L17.84 13.96 L18.23 17.69" stroke-width="1.9"/></svg>`
+  }
+  if (kind==='eye') {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" data-gkind="eye"><path class="g-top" d="M2.6 12 Q12 5 21.4 12" stroke-width="1.65"/><path class="g-bot" d="M2.6 12 Q12 19 21.4 12" stroke-width="1.55" opacity=".82"/><circle class="g-pupil" cx="12" cy="12" r="2.7" fill="currentColor" stroke="none"/></svg>`
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" data-gkind="bell"><g class="g-bell"><path d="M6.2 19.6 H21.8 L19.8 15.6 V11.4 A5.8 5.8 0 0 0 8.2 11.4 V15.6 Z"/><path d="M11.7 22.3 Q14 24.4 16.3 22.3"/></g></svg>`
+}
+const clamp01=v=>Math.max(0,Math.min(1,v))
+const lerpNum=(a,b,t)=>a+(b-a)*t
+const smoothStep=(e0,e1,x)=>{const t=clamp01((x-e0)/(e1-e0));return t*t*(3-2*t)}
+const easeInOut3=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2
+function poseReminderGlyph(container,kind,elapsedMs,mode='toast') {
+  const svg=container?.querySelector('svg')
+  if (!svg) return
+  const staticNow=reducedMotion.matches || mode==='rest'
+  if (kind==='water') {
+    const yEmpty=23.6,yCalm=13.0
+    let y=yCalm,env=0,phase=0
+    if (!staticNow) {
+      if (mode==='hover' && elapsedMs<220) {
+        const d=easeInOut3(clamp01(elapsedMs/220))
+        y=lerpNum(yCalm,yEmpty,d);env=Math.sin(d*Math.PI)*.55;phase=(elapsedMs/1000)*Math.PI*3.8
+      } else {
+        const start=mode==='hover'?220:380
+        const t=Math.max(0,elapsedMs-start)
+        const dur=mode==='hover'?1180:1260
+        const rise=1-Math.pow(1-clamp01(t/dur),2.35)
+        y=lerpNum(yEmpty,yCalm,rise)
+        const damp=t<=dur-80?1:Math.exp(-3.4*((t-(dur-80))/1000))
+        env=smoothStep(0,190,t)*damp*(1-smoothStep(dur+800,dur+1060,t))
+        phase=(t/1000)*Math.PI*3.85
+      }
+    }
+    const tilt=Math.sin(phase)*2.65*env,crest=Math.cos(phase*1.32+.55)*1.65*env
+    const yL=y+tilt,yM=y-crest*.48,yR=y-tilt
+    const wave=`M4 ${yL.toFixed(2)} C8.4 ${(yL-crest*1.15).toFixed(2)} 11.2 ${(yM+crest*.65).toFixed(2)} 14 ${yM.toFixed(2)} C16.8 ${(yM-crest*.65).toFixed(2)} 19.6 ${(yR+crest*1.15).toFixed(2)} 24 ${yR.toFixed(2)}`
+    svg.querySelector('.g-fill')?.setAttribute('d',`${wave} L24 27.5 L4 27.5 Z`)
+    svg.querySelector('.g-rim')?.setAttribute('d',wave)
+    const bTilt=-Math.sin(phase+.85)*2.15*env,bCrest=Math.sin(phase*1.25)*1.2*env,by=y-.75*env
+    const byL=by+bTilt,byM=by+bCrest*.4,byR=by-bTilt
+    const back=svg.querySelector('.g-back')
+    back?.setAttribute('d',`M4 ${byL.toFixed(2)} C9 ${(byL+bCrest).toFixed(2)} 11.5 ${(byM-bCrest*.5).toFixed(2)} 14 ${byM.toFixed(2)} C16.5 ${(byM+bCrest*.5).toFixed(2)} 19 ${(byR-bCrest).toFixed(2)} 24 ${byR.toFixed(2)} L24 27.5 L4 27.5 Z`)
+    back?.setAttribute('opacity',(.14+.24*env).toFixed(3))
+    return
+  }
+  if (kind==='stand') {
+    let standP=1,raiseP=1,raiseFore=1,lowerP=1,lowerFore=1,breath=0
+    if (!staticNow) {
+      if (mode==='hover' && elapsedMs<240) {
+        standP=1-easeInOut3(clamp01(elapsedMs/240));raiseP=raiseFore=lowerP=lowerFore=0
+      } else {
+        const t=Math.max(0,elapsedMs-(mode==='hover'?240:380))
+        standP=easeInOut3(clamp01(t/700))
+        raiseP=easeInOut3(clamp01((t-520)/760))
+        raiseFore=easeInOut3(clamp01((t-600)/780))
+        lowerP=easeInOut3(clamp01((t-1460)/680))
+        lowerFore=easeInOut3(clamp01((t-1530)/700))
+        breath=Math.sin(clamp01((t-1200)/380)*Math.PI)
+      }
+    }
+    const cx=14,footY=24.8,lift=raiseP*(1-lowerP)
+    const footDx=lerpNum(2.85,2.35,standP),hipY=lerpNum(19.75,16.5,standP)-lift*.35-breath*.16
+    const hipDx=lerpNum(1.58,1.48,standP),kneeDx=lerpNum(3.85,2.02,standP),kneeY=lerpNum(21.35,20.65,standP)
+    const torsoH=lerpNum(5.15,6.2,standP)+lift*.48+breath*.18,shY=hipY-torsoH,shDx=lerpNum(2.55,2.65,standP)
+    const waistDx=lerpNum(1.92,1.88,standP),midY=shY+torsoH*.56,headY=shY-lerpNum(3.4,3.68,standP)
+    let t1=lerpNum(lerpNum(46,22,standP),145,raiseP),t2=lerpNum(lerpNum(24,8,standP),192,raiseFore)
+    t1=lerpNum(t1,18,lowerP)*Math.PI/180;t2=lerpNum(t2,6,lowerFore)*Math.PI/180
+    const rShX=cx+shDx,rElbX=rShX+3.85*Math.sin(t1),rElbY=shY+3.85*Math.cos(t1)
+    const rWriX=rElbX+3.75*Math.sin(t2),rWriY=rElbY+3.75*Math.cos(t2)
+    const mir=x=>2*cx-x
+    svg.querySelector('.g-head')?.setAttribute('cy',headY.toFixed(2))
+    svg.querySelector('.g-torso')?.setAttribute('d',`M${mir(rShX).toFixed(2)} ${shY.toFixed(2)} L${rShX.toFixed(2)} ${shY.toFixed(2)} Q${(cx+waistDx).toFixed(2)} ${midY.toFixed(2)} ${(cx+hipDx).toFixed(2)} ${hipY.toFixed(2)} L${(cx-hipDx).toFixed(2)} ${hipY.toFixed(2)} Q${(cx-waistDx).toFixed(2)} ${midY.toFixed(2)} ${mir(rShX).toFixed(2)} ${shY.toFixed(2)} Z`)
+    svg.querySelector('.g-legL')?.setAttribute('d',`M${(cx-hipDx).toFixed(2)} ${hipY.toFixed(2)} L${(cx-kneeDx).toFixed(2)} ${kneeY.toFixed(2)} L${(cx-footDx).toFixed(2)} ${footY.toFixed(2)}`)
+    svg.querySelector('.g-legR')?.setAttribute('d',`M${(cx+hipDx).toFixed(2)} ${hipY.toFixed(2)} L${(cx+kneeDx).toFixed(2)} ${kneeY.toFixed(2)} L${(cx+footDx).toFixed(2)} ${footY.toFixed(2)}`)
+    svg.querySelector('.g-armL')?.setAttribute('d',`M${mir(rShX).toFixed(2)} ${shY.toFixed(2)} L${mir(rElbX).toFixed(2)} ${rElbY.toFixed(2)} L${mir(rWriX).toFixed(2)} ${rWriY.toFixed(2)}`)
+    svg.querySelector('.g-armR')?.setAttribute('d',`M${rShX.toFixed(2)} ${shY.toFixed(2)} L${rElbX.toFixed(2)} ${rElbY.toFixed(2)} L${rWriX.toFixed(2)} ${rWriY.toFixed(2)}`)
+    return
+  }
+  if (kind==='eye') {
+    const t=elapsedMs-(mode==='hover'?-320:0)
+    const b1=staticNow?0:Math.sin(clamp01((t-420)/560)*Math.PI)
+    const b2=staticNow || mode==='hover'?0:Math.sin(clamp01((t-1650)/480)*Math.PI)*.85
+    const blink=Math.max(b1,b2)
+    svg.querySelector('.g-top')?.setAttribute('d',`M2.6 12 Q12 ${(5+8.6*blink).toFixed(2)} 21.4 12`)
+    svg.querySelector('.g-bot')?.setAttribute('d',`M2.6 12 Q12 ${(19-5.4*blink).toFixed(2)} 21.4 12`)
+    svg.querySelector('.g-pupil')?.setAttribute('r',(2.7*Math.max(0,1-blink*1.35)).toFixed(2))
+    return
+  }
+  let deg=0
+  if (!staticNow) {
+    const t=Math.max(0,elapsedMs-(mode==='hover'?40:380))/1000
+    deg=Math.sin(t*Math.PI*4.4)*14*smoothStep(0,.12,t)*Math.exp(-3*t)*(1-smoothStep(1.55,1.85,t))
+  }
+  svg.querySelector('.g-bell')?.setAttribute('transform',`rotate(${deg.toFixed(2)} 14 5.5)`)
+}
+function playGlyphContainer(container,kind,mode='toast') {
+  if (!container) return
+  if (container._raf) cancelAnimationFrame(container._raf)
+  container._raf=0
+  if (reducedMotion.matches) {poseReminderGlyph(container,kind,0,'rest');return}
+  const dur=mode==='hover'?2450:2800
+  const started=performance.now()
+  const step=now=>{
+    const dt=now-started
+    poseReminderGlyph(container,kind,dt,mode)
+    if (dt<dur && container.isConnected) container._raf=requestAnimationFrame(step)
+    else {poseReminderGlyph(container,kind,0,'rest');container._raf=0}
+  }
+  poseReminderGlyph(container,kind,0,mode)
+  container._raf=requestAnimationFrame(step)
+}
+let reminderGlyphSeq=0
+function showReminder(text,minutes,preview=false,explicitIcon) {
+  const iconKind=resolveReminderIcon(text,explicitIcon)
   const enabled=preview?byId('reminderSound').checked:prefs.reminderSound
   const volume=enabled?(preview?Number(byId('reminderVolume').value):prefs.reminderVolume):0
-  if (bridge) return send('reminder',{text,minutes,preview,volume})
+  if (bridge) return send('reminder',{text,minutes,preview,volume,icon:iconKind,soundPack:prefs.soundPack})
   const banner=byId('reminderBanner')
   if (modal.open) modal.append(banner)
   banner.querySelector('strong').textContent=text
-  banner.querySelector('small').textContent=`间奏 · 每 ${minutes} 分钟`
+  banner.querySelector('small').textContent=`${preview?'预览 · ':''}每 ${minutes} 分钟`
+  const glyphBox=byId('rbGlyph')
+  glyphBox.innerHTML=reminderGlyphMarkup(`rb${++reminderGlyphSeq}`,iconKind,28)
   banner.showPopover()
-  for (const animation of banner.getAnimations({subtree:true})) animation.currentTime=0
+  playGlyphContainer(glyphBox,iconKind,'toast')
   if (volume) playReminderTone(volume,banner)
-  clearTimeout(banner.hideTimer)
-  banner.hideTimer=setTimeout(()=>banner.hidePopover(),preview?4000:12000)
+  const ttl=preview?4000:12000
+  const arm=()=>{clearTimeout(banner.hideTimer);banner.hideTimer=setTimeout(()=>banner.hidePopover(),ttl)}
+  banner.onpointerenter=()=>clearTimeout(banner.hideTimer)
+  banner.onpointerleave=()=>{if (banner.matches(':popover-open')) arm()}
+  arm()
 }
 function playReminderTone(volume,banner) {
   audioReady()
   audio?.resume().then(()=>{
     if (banner && !banner.matches(':popover-open')) return
-    reminderTone(587.33,.85,0,volume)
-    reminderTone(880,1.08,.19,volume)
+    playSoundPack(prefs.soundPack,volume)
   }).catch(()=>{})
 }
 function checkReminders() {
@@ -265,12 +425,25 @@ const valley=`<svg class="valley" aria-hidden="true" viewBox="0 0 640 240" prese
   <path fill="#3a4778" d="M0 49L152 87 203 83 267 118 303 121 374 165 426 176 491 210V240H0Z"/>
   <path fill="#263459" d="M640 112L572 133 545 149 496 161 465 178 404 180 348 202 259 240H640Z"/>
   <path fill="#1e2a4f" d="M0 106L119 109 181 133 226 137 301 172 328 176 426 225 493 240H0Z"/></svg>`
+function activityPauseLabel(reason,name) {
+  if (reason==='recording') return '录屏/共享中 · 计时已暂停'
+  if (reason==='meeting') return `${name}会议中 · 计时已暂停`
+  if (reason==='camera') return '视频输入中 · 计时已暂停'
+  if (reason==='video') return '视频播放中 · 计时已暂停'
+  return '离席中 · 计时已暂停'
+}
+function isMediaOrMeeting(reason) {
+  return reason==='recording' || reason==='meeting' || reason==='camera' || reason==='video'
+}
 function home() {
+  if (pendingUnlockHome) return
   displayedDay=day()
   warning=!outside && !pausedAt && !presenting && held===null && remaining()<=prefs.notice
-  const controls=warning?`<button class="capsule" data-act="later" aria-label="拒绝本次预告，推迟 ${prefs.snooze} 分钟">拒绝 · +${prefs.snooze} 分钟</button>`:button('hold',held===null?'pause':'play',held===null?'暂停':'继续')
+  const canIgnore=pausedAt && !outside && held===null && isMediaOrMeeting(pauseReason)
+  const controls=canIgnore?`<button class="capsule" data-act="ignoreActivity" aria-label="忽略本次自动暂停并继续计时">本次忽略</button>`:warning?`<button class="capsule" data-act="later" aria-label="拒绝本次预告，推迟 ${prefs.snooze} 分钟">拒绝 · +${prefs.snooze} 分钟</button>`:button('hold',held===null?'pause':'play',held===null?'暂停':'继续')
+  const skipBtn=warning && !restartAfterNotice?'<button data-act="skipNotice" aria-label="跳过本轮休息">跳过</button>':''
   app.innerHTML=`<section class="panel"><div class="row"><div class="line title"><svg class="logo" viewBox="0 0 40 40"><use href="#logo"/></svg>间奏 · Interlude</div><div class="actions">${button('help','help','使用指南')}${soundButton()}${button('settings','settings','设置')}${bridge?button('closePanel','close','收起'):''}</div></div>
-  <div class="work"><div class="row"><span class="dim">${meetingUntil?'免打扰至 '+new Date(meetingUntil).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):quiet?'免打扰中':held!==null?'专注已暂停':warning?'间奏即将开始':'距离下次间奏'} · ${lessons[next()].name}</span><button data-act="meeting">${icon('clock')}免打扰</button></div><div class="row"><div class="line"><span id="time" class="time"></span>${controls}</div><button class="glass" data-act="start">${icon('play')}立即休息</button></div><div class="bar"><div id="bar"></div></div></div>
+  <div class="work"><div class="row"><span class="dim">${meetingUntil?'免打扰至 '+new Date(meetingUntil).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):quiet?'免打扰中':held!==null?'专注已暂停':warning?'间奏即将开始':'距离下次间奏'} · ${lessons[next()].name}</span><span class="line">${skipBtn}<button data-act="meeting">${icon('clock')}免打扰</button></span></div><div class="row"><div class="line"><span id="time" class="time"></span>${controls}</div><button class="glass" data-act="start">${icon('play')}立即休息</button></div><div class="bar"><div id="bar"></div></div></div>
   <div class="row label"><span>选择工位微练</span><button data-act="settings">专注 ${prefs.minutes} 分钟 · 休息 ${prefs.breakMinutes} 分钟${icon('right')}</button></div>
   ${Object.entries(lessons).map(([kind,item])=>`<button class="option" data-act="${kind}"><span class="line"><span class="tile ${kind}">${icon(kind)}</span>${item.name}</span><span class="line dim">${item.desc}${icon('play')}</span></button>`).join('')}
   <div class="row tail"><button data-act="history" class="dim">${icon('clock')}今日休息 ${today().length} 次${icon('right')}</button>
@@ -286,6 +459,7 @@ function home() {
   work.classList.toggle('notice',warning)
   if (restartAfterNotice && held===null) {
     work.querySelector('.dim').textContent=`${warning?'即将开始':'距下一轮'} · ${prefs.minutes} 分钟专注`
+    if (warning) work.querySelector('[data-act=start]').textContent='开始新专注'
   } else if (warning) work.querySelector('[data-act=start]').textContent='现在开始'
   if (held===null && !outside && !presenting && !pausedAt) app.querySelector(`[data-act=${next()}] .tile`).insertAdjacentHTML('afterend','<span class="nextMark">下一项</span>')
   showTime()
@@ -293,12 +467,14 @@ function home() {
   if (!prefs.log) app.querySelector('.tail button').textContent='休息记录已关闭'
   if (outside && held===null) {
     app.querySelector('.work .dim').textContent='非工作时段 · 自动提醒已停'
-    app.querySelector('[data-act=hold]').hidden=true
+    const holdBtn=app.querySelector('[data-act=hold]')
+    if (holdBtn) holdBtn.hidden=true
   }
   if (pausedAt) {
     if (!outside && held===null) {
-      work.querySelector('.dim').textContent=(pauseReason==='meeting'?meetingName+'会议中':'离席中')+' · 计时已暂停'
-      work.querySelector('[data-act=hold]').hidden=true
+      work.querySelector('.dim').textContent=activityPauseLabel(pauseReason,meetingName)
+      const holdBtn=work.querySelector('[data-act=hold]')
+      if (holdBtn) holdBtn.hidden=true
     }
     for (const control of app.querySelectorAll('.option,[data-act=start]')) control.disabled=true
   }
@@ -310,6 +486,7 @@ function home() {
   if (storageIssue) app.querySelector('.tail button').textContent='本地存储异常 · 查看记录'
 }
 function showTime() {
+  if (pendingUnlockHome || !byId('time')) return
   byId('time').textContent=presenting?'投屏中':outside && held===null?'休息中':clock(remaining())
   byId('bar').style.width=Math.max(0,100-remaining()*100000/(focusSpan ?? interval()))+'%'
   document.title=`间奏 · ${held===null?byId('time').textContent:'暂停'}`
@@ -324,7 +501,7 @@ function dialog(title,content) {
 function help() {
   dialog('使用指南',`<div class="guidebook">
     <strong>到点会发生什么？</strong>
-    <p>${bridge?`默认${prefs.compact?'右下角小窗':'全屏遮罩'}，按 P 切换本轮显示。`:'网页版仅覆盖当前页。'}休息共 ${prefs.breakMinutes} 分钟，含准备、训练和自由休息。到点保留壁纸，移动鼠标或按任意键后再开始专注。遮罩不提供密码保护。</p>
+    <p>${bridge?`默认${prefs.compact?'右下角小窗':'全屏遮罩'}，按 P 切换本轮显示。`:'网页版仅覆盖当前页。'}休息共 ${prefs.breakMinutes} 分钟，含准备、训练和自由休息。到点保留壁纸，点击空白处或按任意键后再开始专注。遮罩不提供密码保护。</p>
     <strong>怎么换练或退出？</strong>
     <p>空格暂停，M 静音，N 换练，Esc 返回。${windowsHost?'右键托盘图标可退出。':bridge?'右键菜单栏图标可退出。':''}不适就停。</p>
     <strong>记录会保存在哪里？</strong>
@@ -412,36 +589,59 @@ function closePanel() {
 function doNotDisturb() {
   const automatic=bridge?`<div class="group autoPause">
     <label class="row">会议中自动暂停<input id="detectMeetings" role="switch" type="checkbox" ${meetingAvailable && prefs.detectMeetings?'checked':''} ${meetingAvailable?'':'disabled'}></label>
+    <label class="row">视频输入（摄像头）时暂停<input id="detectCamera" role="switch" type="checkbox" ${prefs.detectCamera?'checked':''}></label>
+    <label class="row">视频播放时暂停<input id="detectVideo" role="switch" type="checkbox" ${prefs.detectVideo?'checked':''}></label>
+    <label class="row">录屏或共享屏幕时暂停<input id="detectScreenRecording" role="switch" type="checkbox" ${prefs.detectScreenRecording?'checked':''}></label>
     <label class="row">无操作后暂停<select id="idleMinutes">${idleOptions.map(value=>`<option value="${value}" ${prefs.idleMinutes===value?'selected':''}>${value?value+' 分钟':'关闭'}</option>`).join('')}</select></label>
-    </div><p class="hint">${meetingAvailable?'静音入会时结合窗口和音频状态判断，不录音。':'当前系统不支持会议识别，可手动开启免打扰。'}<br>恢复后，专注和提醒都从剩余时间继续。</p>`:''
+    <label class="row">离席满一轮休息自动开始新专注<input id="smartIdleReset" role="switch" type="checkbox" ${prefs.smartIdleReset?'checked':''}></label>
+    </div><p class="hint">${meetingAvailable?'听纯音乐不暂停，不录音不录屏；浮窗自动对录屏隐身。':'当前系统不支持会议识别，可开启视频/录屏暂停或手动免打扰。'}</p>`:''
   dialog('免打扰',`${automatic}<div class="dim quietTitle">${bridge?'手动暂停专注和提醒':'同时暂停专注和自定义提醒，结束后自动继续。'}</div>
-    ${[15,30,60,120].map(minutes=>`<button class="option" data-act="quiet${minutes}">${minutes} 分钟 ${icon('right')}</button>`).join('')}<button class="option" data-act="quiet0">直到手动继续 ${icon('pause')}</button>`)
+    <div class="quietGrid">${[15,30,60,120].map(minutes=>`<button data-act="quiet${minutes}">${minutes} 分钟</button>`).join('')}</div><button class="option" data-act="quiet0">直到手动继续 ${icon('pause')}</button>`)
   if (!bridge) return
-  byId('detectMeetings').onchange=()=>{
-    prefs.detectMeetings=byId('detectMeetings').checked
-    save();notify()
-  }
-  byId('idleMinutes').onchange=()=>{
-    prefs.idleMinutes=Number(byId('idleMinutes').value)
-    save();notify()
-  }
+  byId('detectMeetings').onchange=()=>{prefs.detectMeetings=byId('detectMeetings').checked;save();notify()}
+  byId('detectCamera').onchange=()=>{prefs.detectCamera=byId('detectCamera').checked;save();notify()}
+  byId('detectVideo').onchange=()=>{prefs.detectVideo=byId('detectVideo').checked;save();notify()}
+  byId('detectScreenRecording').onchange=()=>{prefs.detectScreenRecording=byId('detectScreenRecording').checked;save();notify()}
+  byId('smartIdleReset').onchange=()=>{prefs.smartIdleReset=byId('smartIdleReset').checked;save();notify()}
+  byId('idleMinutes').onchange=()=>{prefs.idleMinutes=Number(byId('idleMinutes').value);save();notify()}
 }
 function reminders() {
   dialog('自定义提醒',`<p class="hint reminderIntro">免打扰、镜像投屏和工作时段外暂停提醒。</p>
     <div class="row reminderAudio"><label class="line">提醒音效<input id="reminderSound" type="checkbox" ${prefs.reminderSound?'checked':''}></label>
     <label class="line">音量${choiceField('reminderVolume','提醒音量','%',reminderVolumes)}</label></div>
-    <div class="reminderList"><div id="reminderRows"></div><button class="addReminder" data-act="addReminder">${icon('plus')}添加提醒</button></div>
+    <div class="reminderList"><div id="reminderRows"></div><button class="addReminder" data-act="addReminder">${icon('plus')}添加提醒</button><div class="reminderPresets" id="reminderPresets"></div></div>
     <div class="actions"><span class="hint" id="about" role="alert"></span><button data-act="close">取消</button><button class="save" data-act="saveReminders">保存</button></div>`)
   for (const item of prefs.reminders) addReminderRow(item)
+  syncReminderPresets()
   byId('reminderSound').onchange=()=>{byId('reminderVolume').disabled=!byId('reminderSound').checked}
   byId('reminderSound').onchange()
+}
+const quickReminderPresets=[{text:'喝口水吧',minutes:40},{text:'站一下',minutes:45},{text:'放松眼睛',minutes:20}]
+function syncReminderPresets() {
+  const box=byId('reminderPresets')
+  const rows=byId('reminderRows')
+  if (!box || !rows) return
+  const existing=new Set([...rows.querySelectorAll('input[type=text]')].map(f=>f.value.trim()))
+  const full=rows.childElementCount>=maxReminders
+  const avail=full?[]:quickReminderPresets.filter(p=>!existing.has(p.text))
+  box.hidden=!avail.length
+  box.innerHTML=avail.map(p=>`<button type="button" data-act="quickReminder" data-qtext="${p.text}" data-qmin="${p.minutes}">+ ${p.text}</button>`).join('')
+}
+function updateRowGlyph(row) {
+  const box=row.querySelector('.reminderGlyph')
+  const text=row.querySelector('input[type=text]')?.value || ''
+  const kind=resolveReminderIcon(text)
+  if (box.dataset.kind===kind) return
+  box.dataset.kind=kind
+  box.innerHTML=reminderGlyphMarkup(`rg${++reminderGlyphSeq}`,kind,22)
+  poseReminderGlyph(box,kind,0,'rest')
 }
 function addReminderRow(item) {
   const rows=byId('reminderRows')
   if (rows.childElementCount>=maxReminders) return
   const row=document.createElement('div')
   row.className='group reminderRow'
-  row.innerHTML=`<div class="row">${icon('bell')}<input type="text" maxlength="24" placeholder="提醒我做什么？" aria-label="提醒内容"><input type="checkbox" aria-label="开启提醒">${button('removeReminder','close','移除此条提醒')}</div>
+  row.innerHTML=`<div class="row"><span class="reminderGlyph" aria-hidden="true"></span><input type="text" maxlength="24" placeholder="提醒我做什么？" aria-label="提醒内容"><input type="checkbox" aria-label="开启提醒">${button('removeReminder','close','移除此条提醒')}</div>
     <div class="row"><label class="line">每 <input aria-label="提醒间隔" type="number" min="1" max="720" required> 分钟</label><span class="dim"></span><button data-act="previewReminder">试一下</button></div>`
   const [text,enabled,minutes]=row.querySelectorAll('input')
   text.value=item?.text??''
@@ -449,13 +649,20 @@ function addReminderRow(item) {
   minutes.value=item?.minutes??40
   row.original=item
   row.oninput=()=>{
+    updateRowGlyph(row)
+    syncReminderPresets()
     const unchanged=item?.enabled && item.minutes===minutes.valueAsNumber
     row.querySelector('.dim').textContent=!enabled.checked?'已关闭':!unchanged?'保存后计时':!nextReminderTime()?'暂停中':item.due<=Date.now()?'即将提醒':'下次 '+new Date(item.due).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
     byId('about').textContent=''
   }
+  row.addEventListener('pointerenter',()=>{
+    const box=row.querySelector('.reminderGlyph')
+    if (box && !box._raf) playGlyphContainer(box,box.dataset.kind || resolveReminderIcon(text.value),'hover')
+  })
   rows.append(row)
   row.oninput()
   modal.querySelector('.addReminder').hidden=rows.childElementCount>=maxReminders
+  syncReminderPresets()
   if (!item) text.focus()
 }
 function readReminder(row) {
@@ -499,8 +706,17 @@ function lessonRow([kind,lesson]) {
     <span class="line dim">${details}<input id="enable-${kind}" type="checkbox" name="kind" value="${kind}" ${prefs.order.includes(kind)?'checked':''}></span></div>`
 }
 function settings() {
+  const packOptions=soundPacks.map(p=>`<option value="${p}" ${prefs.soundPack===p?'selected':''}>${soundPackLabels[p]}</option>`).join('')
   dialog('间奏设置',`<nav class="tabs"><button data-act="tabClock" aria-pressed="true">计时</button><button data-act="tabLessons" aria-pressed="false">训练</button><button data-act="tabTempo" aria-pressed="false">节奏</button><button data-act="tabHours" aria-pressed="false">工作时段</button></nav>
-    <div id="tabTempo" class="sheet" hidden><div class="group">${picker('speed','勾脚速度','%')}</div><p class="hint">常规为 100 拍。休息设为 1 分钟时，改练前 50 拍，留出放松时间。</p><div class="group"><label class="row">远眺时跟随呼吸节奏<input type="checkbox" id="guided" ${prefs.guided?'checked':''}></label></div><p class="hint">关闭后按自然节奏远眺 20 秒，只保留结束铃声。静音优先。</p></div>
+    <div id="tabTempo" class="sheet" hidden>
+      <div class="group">${picker('speed','勾脚速度','%')}<label class="row">远眺时跟随呼吸节奏<input type="checkbox" id="guided" ${prefs.guided?'checked':''}></label></div>
+      <div class="group">
+        <label class="row">防误触退出（双击 Esc）<input type="checkbox" id="exitGuard" ${prefs.exitGuard?'checked':''}></label>
+        ${bridge?`<label class="row"><span class="line">全局快捷键<span class="dim">⌃⌥I / B / P</span></span><input type="checkbox" id="globalHotkeys" ${prefs.globalHotkeys?'checked':''}></label>
+        <label class="row">录屏或共享时隐藏浮窗<input type="checkbox" id="hideInScreenCapture" ${prefs.hideInScreenCapture?'checked':''}></label>`:''}
+      </div>
+      <p class="hint">常规勾脚 100 拍，休息 1 分钟改练前 50 拍；关闭防误触后支持单按 Esc 退出。</p>
+    </div>
     <div id="tabHours" class="sheet" hidden><div class="group"><label class="row">限定提醒时段<input type="checkbox" id="limited" ${prefs.hours.enabled?'checked':''}></label>
     <label class="row">开始<input type="time" id="fromHour" value="${prefs.hours.start}"></label><label class="row">结束<input type="time" id="toHour" value="${prefs.hours.end}"></label><label class="row">仅周一至周五<input type="checkbox" id="weekdays" ${prefs.hours.weekdays?'checked':''}></label></div><p class="hint">支持跨午夜，按开始日计算。时段外仍可手动训练。</p></div>
     <div id="tabClock" class="sheet"><div class="group"><label class="row">专注时长<span class="dim" id="focusHint"></span><span class="line"><input type="number" id="minutes" min="1" max="120" aria-label="专注时长" aria-describedby="focusHint" required value="${prefs.minutes}"> 分钟</span></label>
@@ -508,11 +724,12 @@ function settings() {
     <div class="group"><label class="row">休息总时长<span class="line"><input type="number" id="breakMinutes" min="1" max="60" required value="${prefs.breakMinutes}"> 分钟</span></label>
     <div class="row presets" data-field="breakMinutes">${[1,3,5,10,15].map(value=>`<button data-act="restPreset${value}">${value}</button>`).join('')}</div></div>
     <p class="hint" id="breakHint">包含准备和训练，剩余时间留给自由休息。</p>
-    <div class="group">${picker('notice','提前预告','秒')}<label class="row">拒绝后推迟<span class="line"><input type="number" id="snooze" min="1" max="60" required value="${prefs.snooze}"> 分钟</span></label></div></div>
+    <div class="group">${picker('notice','提前预告','秒')}<label class="row">拒绝后推迟<span class="line"><input type="number" id="snooze" min="1" max="60" required value="${prefs.snooze}"> 分钟</span></label>
+    <label class="row">打字或拖拽时暂缓休息<input type="checkbox" id="flowProtect" ${prefs.flowProtect?'checked':''}></label></div></div>
     <div id="tabLessons" class="sheet" hidden>
     ${bridge?`<div class="group"><label class="row compactPref"><span class="line">${icon('compact')}右下角小窗</span><span class="dim" id="modeHint"></span><input id="compact" role="switch" type="checkbox" aria-label="右下角小窗" aria-describedby="modeHint" ${prefs.compact?'checked':''}></label></div>`:''}
     <div class="group">${Object.entries(lessons).map(lessonRow).join('')}</div>
-    <div class="group"><div class="row"><label class="line" for="sound">节拍与结束音<span class="dim">跟随系统音量</span></label><button data-act="listen">${icon('play')}试听</button><input id="sound" type="checkbox" ${prefs.sound?'checked':''}></div></div></div>
+    <div class="group"><div class="row"><label class="line" for="sound">声音<span class="dim">跟随系统音量</span></label><select id="soundPack" aria-label="提示音色">${packOptions}</select><button data-act="listen">${icon('play')}试听</button><input id="sound" type="checkbox" ${prefs.sound?'checked':''}></div></div></div>
     <div class="actions"><span class="hint" id="about" role="alert"></span><button data-act="close">取消</button><button class="save" data-act="save">完成</button></div>`)
   byId('minutes').oninput=markDuration
   byId('breakMinutes').oninput=markDuration
@@ -521,8 +738,13 @@ function settings() {
     byId('compact').onchange()
   }
   byId('sound').onchange=()=>{
-    modal.querySelector('[data-act=listen]').disabled=!byId('sound').checked
-    if (!byId('sound').checked) fadeBus(bellBus)
+    const on=byId('sound').checked
+    modal.querySelector('[data-act=listen]').disabled=!on
+    byId('soundPack').disabled=!on
+    if (!on) fadeBus(bellBus)
+  }
+  byId('soundPack').onchange=()=>{
+    if (byId('sound').checked) playSoundPack(byId('soundPack').value,100)
   }
   byId('sound').onchange()
   for (const [kind,lesson] of Object.entries(lessons)) {
@@ -582,7 +804,14 @@ function applySettings() {
   if (order.join()!==prefs.order.join()) prefs.cursor=0
   const minutes=Number(byId('minutes').value)
   prefs.guided=byId('guided').checked
-  if (bridge) prefs.compact=byId('compact').checked
+  prefs.flowProtect=byId('flowProtect').checked
+  prefs.exitGuard=byId('exitGuard').checked
+  if (soundPacks.includes(byId('soundPack').value)) prefs.soundPack=byId('soundPack').value
+  if (bridge) {
+    prefs.compact=byId('compact').checked
+    if (byId('globalHotkeys')) prefs.globalHotkeys=byId('globalHotkeys').checked
+    if (byId('hideInScreenCapture')) prefs.hideInScreenCapture=byId('hideInScreenCapture').checked
+  }
   for (const key of Object.keys(choices)) prefs[key]=Number(byId(key).value)
   const changed=minutes!==prefs.minutes
   const elapsed=focusedTime()
@@ -745,13 +974,36 @@ function trainingBus(context) {
   return bus
 }
 let bellBus
-function ringTrainingBell() {
+function playSoundPack(pack=prefs.soundPack,volume=100) {
   audioReady()
   if (!audio) return
   fadeBus(bellBus)
   bellBus=trainingBus(audio)
-  const start=audio.currentTime
-  for (const event of trainingBell) playNote(audio,bellBus,event,start+event.at)
+  const scale=Math.max(0,Math.min(1,volume/100))
+  if (!scale) return
+  const t=audio.currentTime
+  const play=(pitch,endPitch,duration,level,delay=0,attack=.012)=>{
+    playNote(audio,bellBus,{pitch,endPitch,duration,level:level*scale,pan:0,attack},t+delay)
+  }
+  if (pack==='bowl') {
+    play(293.66,293.66,2.15,.56,0,.022)
+    play(809.3,807.8,1.35,.16,0,.025)
+    play(1587,1585,.65,.055,0,.018)
+  } else if (pack==='bell') {
+    play(523.25,523.25,1.05,.46,0,.008)
+    play(1048.5,1048.5,.42,.11,0,.008)
+    play(783.99,783.99,1.25,.40,.17,.008)
+    play(1570.5,1570.5,.48,.09,.17,.008)
+  } else if (pack==='wood') {
+    play(330,244,.22,.58,0,.003)
+    play(710,560,.08,.12,0,.003)
+    play(294,218,.24,.46,.22,.003)
+  } else {
+    for (const event of trainingBell) playNote(audio,bellBus,{...event,level:event.level*scale},t+event.at)
+  }
+}
+function ringTrainingBell() {
+  playSoundPack(prefs.soundPack,100)
 }
 function silence() {
   if (!session?.bus) return
@@ -998,13 +1250,44 @@ function drawStretch(kind,seconds) {
   }
 }
 let frame=0
+function restoreFromActivityPause(now,applyBuffer) {
+  const offset=now-pausedAt
+  deadline=deadline>pausedAt?deadline+offset:now+(prefs.notice+1)*1000
+  if (applyBuffer && !session && held===null && !outside) {
+    const minLeft=Math.max(prefs.notice+1,10)*1000
+    const targetLeft=Math.max(prefs.notice+2,10)*1000
+    if (deadline-now<minLeft) deadline=now+targetLeft
+  }
+  for (const item of prefs.reminders) if (item.enabled) item.due+=offset
+  pausedAt=0
+  hadActivityPause=false
+  awayOrigin=null
+  skipMissedReminders()
+  save()
+  return offset
+}
 function setActivity(reason,now=Date.now(),appName='') {
+  if (!reason) {
+    ignoredActivity=''
+  } else if (ignoredActivity && isMediaOrMeeting(reason)) {
+    return
+  }
   if (reason===pauseReason && appName===meetingName) return
   pauseReason=reason
   meetingName=appName
   if (reason) {
-    if (!pausedAt) pausedAt=now
+    if (!pausedAt) {
+      pausedAt=now
+      if (!session && held===null && !outside && !presenting && (reason==='idle' || reason==='sleep')) {
+        awayOrigin={startedAt:now,previousLeft:Math.max(0,deadline-now),previousSpan:focusSpan,previousRestart:restartAfterNotice}
+      }
+    }
+    if (isMediaOrMeeting(reason)) {
+      hadActivityPause=true
+      awayOrigin=null
+    }
     pending=false
+    flowDeferred=false
     if (!bridge) byId('reminderBanner').hidePopover()
     if (session && reason==='sleep') {
       cancelAnimationFrame(frame)
@@ -1015,14 +1298,49 @@ function setActivity(reason,now=Date.now(),appName='') {
     }
     if (session) return finish('skip')
   } else {
-    const offset=now-pausedAt
-    deadline=deadline>pausedAt?deadline+offset:now+(prefs.notice+1)*1000
-    for (const item of prefs.reminders) if (item.enabled) item.due+=offset
-    pausedAt=0
-    skipMissedReminders()
-    save()
+    const awayMs=pausedAt?Math.max(0,now-pausedAt):0
+    if (prefs.smartIdleReset && awayOrigin && !hadActivityPause && !session && held===null && !outside && awayMs>=prefs.breakMinutes*60000) {
+      const awayMinutes=Math.max(1,Math.round(awayMs/60000))
+      undoIdleData={...awayOrigin,awayMinutes}
+      lastIdleReset={awayMinutes,at:now}
+      awayOrigin=null
+      pausedAt=0
+      hadActivityPause=false
+      scheduleFocus()
+      skipMissedReminders()
+      save()
+      home();notify()
+      send('idleReset',{awayMinutes})
+      if (modal.open && byId('reminderRows')) {
+        for (const row of byId('reminderRows').children) row.oninput()
+      }
+      return
+    }
+    const offset=restoreFromActivityPause(now,hadActivityPause)
     if (session) return resumeBreak(offset)
   }
+  home();notify()
+  if (modal.open && byId('reminderRows')) {
+    for (const row of byId('reminderRows').children) row.oninput()
+  }
+}
+function undoSmartIdleReset(now=Date.now()) {
+  if (!undoIdleData || session || pausedAt || presenting || outside || held!==null) return
+  const minLeft=Math.max(prefs.notice+1,10)*1000
+  const targetLeft=Math.max(prefs.notice+2,10)*1000
+  const restoredLeft=undoIdleData.previousLeft<minLeft?targetLeft:undoIdleData.previousLeft
+  const prevSpan=undoIdleData.previousSpan ?? interval()
+  scheduleFocus(restoredLeft,Math.max(0,prevSpan-restoredLeft),undoIdleData.previousRestart)
+  undoIdleData=null
+  home();notify()
+}
+function ignoreActivity(now=Date.now()) {
+  if (!pausedAt || !isMediaOrMeeting(pauseReason)) return
+  ignoredActivity=pauseReason
+  pauseReason=''
+  meetingName=''
+  restoreFromActivityPause(now,true)
+  send('ignoreActivity')
   home();notify()
   if (modal.open && byId('reminderRows')) {
     for (const row of byId('reminderRows').children) row.oninput()
@@ -1052,6 +1370,12 @@ function resumeBreak(sleepDuration) {
 function footViewport() {
   return session.compact?'0 8 400 170':'0 0 400 310'
 }
+function syncModeWidth() {
+  const control=byId('windowMode')
+  if (!control) return
+  const width=Math.ceil(control.getBoundingClientRect().width)
+  if (width>0) app.style.setProperty('--mode-w',`${width}px`)
+}
 function showWindowMode() {
   const compact=session.compact
   document.body.classList.toggle('compact',compact)
@@ -1059,28 +1383,80 @@ function showWindowMode() {
   const control=byId('windowMode')
   control.title=compact?'恢复全屏遮罩 (P)':'切到右下角小窗 (P)'
   control.innerHTML=icon(compact?'expand':'compact')+(compact?'全屏':'小窗')
+  syncModeWidth()
 }
-function start(kind,switching=false) {
+function breakSnoozeSecond() {
+  return prefs.snooze===1?5:prefs.snooze
+}
+function clearEscHint() {
+  if (!session) return
+  clearTimeout(session.escTimer)
+  session.escArmUntil=0
+  const hint=byId('escHint')
+  if (hint) hint.hidden=true
+}
+function handleEscape() {
+  if (!session) {
+    if (!modal.open) send('closePanel')
+    return
+  }
+  const sheet=byId('scenerySheet')
+  if (sheet && !sheet.hidden) {
+    closeScenerySheet()
+    return
+  }
+  if (pauseReason==='sleep') return
+  if (session.scene==='waiting') return returnFromRest()
+  if (!prefs.exitGuard) return finish('skip')
+  const now=performance.now()
+  if (session.escArmUntil && now<=session.escArmUntil) {
+    clearEscHint()
+    return finish('skip')
+  }
+  session.escArmUntil=now+1500
+  const hint=byId('escHint')
+  if (hint) hint.hidden=false
+  clearTimeout(session.escTimer)
+  session.escTimer=setTimeout(()=>{
+    if (session) session.escArmUntil=0
+    const h=byId('escHint')
+    if (h) h.hidden=true
+  },1500)
+}
+function start(kind,switching=false,limitOverride=null,adHoc=false) {
   if (pausedAt || presenting || (session && !switching) || !validKind(kind)) return
-  const limit=session?session.limit-elapsedSeconds():prefs.breakMinutes*60
+  const limit=session?session.limit-elapsedSeconds():(limitOverride ?? prefs.breakMinutes*60)
   if (switching && (session.completed || limit<durationFor(kind)+3)) return
   const previous=session?.previous??Math.max(0,deadline-Date.now())
+  const isAdHoc=session?.adHoc??adHoc
   if (switching) {
     silence()
     cancelAnimationFrame(frame)
   }
+  clearTimeout(unlockFallbackTimer)
+  unlockFallbackTimer=0
+  pendingUnlockHome=false
+  clearTimeout(enterClassTimer)
+  enterClassTimer=0
   pending=false
+  flowDeferred=false
+  undoIdleData=null
   if (!bridge) byId('reminderBanner').hidePopover()
   modal.close()
   fadeBus(bellBus)
   if (prefs.sound) audioReady()
   const compact=!!bridge && (session?.compact??prefs.compact)
-  session={kind,compact,start:performance.now(),limit,completed:false,paused:null,phase:null,scene:null,last:-1,music:soundtrack(kind),previous}
+  const secondSnooze=breakSnoozeSecond()
+  session={kind,compact,adHoc:isAdHoc,start:performance.now(),limit,completed:false,paused:null,phase:null,scene:null,last:-1,music:soundtrack(kind),previous,escArmUntil:0,escTimer:0}
   document.body.className=`locked ${kind}`
+  if (!switching && !reducedMotion.matches) {
+    document.body.classList.add('entering')
+    enterClassTimer=setTimeout(()=>{document.body.classList.remove('entering');enterClassTimer=0},520)
+  }
   app.dataset.kind=kind
   app.innerHTML=`<header>${icon('clock')}<span id="wall"></span><span id="breakLeft"></span></header><section id="scene"></section>
     <div id="paused" hidden><div><h1>已暂停</h1><p id="position"></p><button data-act="resume">${icon('play')}继续训练</button></div></div>
-    <footer><div class="actions"><button data-act="skip">${icon('skip')}跳过休息</button><button data-act="later" ${held!==null?'hidden':''}>${icon('clock')}推迟 ${prefs.snooze} 分钟</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p>按 <kbd>空格</kbd> 暂停或继续　按 <kbd>Esc</kbd> 结束休息</p></footer>`
+    <footer><div class="escHint" id="escHint" role="status" hidden>再按一次 Esc 退出</div><div class="actions"><button data-act="skip">${icon('skip')}<span id="skipLabel">跳过休息</span></button><button data-act="later1" ${held!==null?'hidden':''}>+1 分</button><button data-act="later" ${held!==null?'hidden':''}>+${secondSnooze} 分</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p>按 <kbd>空格</kbd> 暂停或继续　按 <kbd>Esc</kbd> 结束休息</p></footer>`
   document.title='间奏 · 休息中'
   if (held===null) {
     try {localStorage.removeItem(timerKey)} catch {storageIssue=true}
@@ -1090,10 +1466,11 @@ function start(kind,switching=false) {
     session.alternate=alternate
     byId('toggle').insertAdjacentHTML('beforebegin',button('swap','swap',`换为${lessons[alternate].name} (N)`))
   }
-  app.querySelector('footer p').innerHTML=`<kbd>空格</kbd> <span id="keyPause">暂停</span>${session.alternate?'　<kbd>N</kbd> 换练':''}　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>Esc</kbd> 退出`
+  app.querySelector('footer p').innerHTML=`<kbd>空格</kbd> <span id="keyPause">暂停</span>${session.alternate?'　<kbd>N</kbd> 换练':''}　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>Esc</kbd> ${prefs.exitGuard?'双击退出':'退出'}`
   app.querySelector('footer').setAttribute('aria-label','训练控制')
   if (bridge) {
     app.insertAdjacentHTML('beforeend','<button id="windowMode" data-act="windowMode" aria-keyshortcuts="P"></button>')
+    if (typeof ResizeObserver==='function') new ResizeObserver(syncModeWidth).observe(byId('windowMode'))
     showWindowMode()
   }
   if (!switching) send('lock',{compact})
@@ -1138,6 +1515,112 @@ function displayLandscapes(period,primary) {
   const remaining=Object.keys(landscapeGroups).filter(group=>group!==period).flatMap(group=>landscapeGroups[group])
   return [...rotate(session.deck),...rotate(remaining)]
 }
+function formatCoords(coords) {
+  if (!Array.isArray(coords) || coords.length!==2) return ''
+  const [lat,lng]=coords
+  if (typeof lat!=='number' || typeof lng!=='number') return ''
+  return `${Math.abs(lat).toFixed(2)}°${lat>=0?'N':'S'}, ${Math.abs(lng).toFixed(2)}°${lng>=0?'E':'W'}`
+}
+function sceneryMeta(source) {
+  const item=globalThis.SCENERY_META?.[source]
+  if (item) return item
+  const period=source?.match(/^scenery\/(morning|afternoon|evening|night)-/)?.[1] || landscapePeriod()
+  return {period,locationVerified:false,title:periodLabels[period] || '自然风景',region:'',coords:null,facts:[],intro:'',detail:'',photographer:'',license:'',wikiUrl:'',mapUrl:'',sourceUrl:'',topTone:'dark',trScrim:.44,blScrim:.54}
+}
+function syncScenerySheet(source) {
+  const sheet=byId('scenerySheet')
+  if (!sheet) return
+  const meta=sceneryMeta(source)
+  sheet.dataset.photo=source
+  byId('sheetTitle').textContent=meta.title
+  byId('sheetRegionText').textContent=meta.region || periodLabels[meta.period] || ''
+  const facts=[...(meta.facts || [])]
+  const coordText=formatCoords(meta.coords)
+  if (coordText) facts.push(coordText)
+  byId('sheetFacts').innerHTML=facts.map(f=>`<span>${f}</span>`).join('')
+  byId('sheetDetail').textContent=meta.detail || meta.intro || ''
+  const creditParts=[]
+  if (meta.photographer) creditParts.push(`摄影 · ${meta.photographer}`)
+  if (meta.license) creditParts.push(meta.license)
+  byId('sheetCredit').textContent=creditParts.join(' · ')
+  const wikiBtn=byId('sheetWikiBtn')
+  const mapBtn=byId('sheetMapBtn')
+  const srcBtn=byId('sheetSourceBtn')
+  if (wikiBtn) {
+    wikiBtn.hidden=!meta.wikiUrl
+    wikiBtn.textContent=(meta.wikiLang==='en'?'Wikipedia 深入了解 ↗':'维基百科 · 深入了解 ↗')
+  }
+  if (mapBtn) mapBtn.hidden=!meta.mapUrl
+  if (srcBtn) srcBtn.hidden=!meta.sourceUrl
+}
+function openScenerySheet() {
+  if (!session || (session.scene!=='rest' && session.scene!=='waiting') || session.compact) return
+  const sheet=byId('scenerySheet')
+  const plaque=byId('sceneryPlaque')
+  if (!sheet || !plaque) return
+  syncScenerySheet(plaque.dataset.photo || '')
+  sheet.hidden=false
+  plaque.classList.add('is-dim')
+  if (bridge && session.scene==='waiting') send('waitingInspect',{open:true})
+}
+function closeScenerySheet() {
+  const sheet=byId('scenerySheet')
+  const plaque=byId('sceneryPlaque')
+  const wasOpen=!!(sheet && !sheet.hidden)
+  if (sheet) sheet.hidden=true
+  if (plaque) plaque.classList.remove('is-dim')
+  if (wasOpen && session) {
+    session.sheetClosedAt=performance.now()
+    if (bridge && session.scene==='waiting') send('waitingInspect',{open:false})
+  }
+}
+function openSceneryExternal(field) {
+  const photo=byId('scenerySheet')?.dataset.photo || byId('sceneryPlaque')?.dataset.photo
+  if (!photo) return
+  const meta=sceneryMeta(photo)
+  const url=meta[field]
+  if (!url) return
+  if (bridge) {
+    closeScenerySheet()
+    send('openExternal',{url,exitRest:true})
+    finish(session?.scene==='waiting'?'done':'skip')
+  } else {
+    window.open(url,'_blank','noopener,noreferrer')
+  }
+}
+function applySceneryPlaque(source) {
+  const meta=sceneryMeta(source)
+  app.dataset.topTone=meta.topTone || 'dark'
+  app.style.setProperty('--r-tr-scrim',String(meta.trScrim ?? .44))
+  app.style.setProperty('--r-bl-scrim',String(meta.blScrim ?? .54))
+  const plaque=byId('sceneryPlaque')
+  if (!plaque) return
+  plaque.dataset.verified=String(!!meta.locationVerified)
+  plaque.dataset.photo=source
+  byId('sceneryTitle').textContent=meta.title
+  byId('sceneryRegionText').textContent=meta.region || periodLabels[meta.period] || ''
+  const coordEl=byId('sceneryCoords')
+  const coordStr=formatCoords(meta.coords)
+  if (coordEl) {
+    coordEl.textContent=coordStr?`· ${coordStr}`:''
+    coordEl.hidden=!coordStr
+  }
+  const factsEl=byId('sceneryFacts')
+  if (factsEl) {
+    const facts=meta.facts || []
+    factsEl.innerHTML=facts.map(f=>`<span>${f}</span>`).join('')
+    factsEl.hidden=!facts.length
+  }
+  byId('sceneryIntro').textContent=meta.intro || ''
+  byId('sceneryCredit').textContent=meta.photographer?`摄影 · ${meta.photographer}`:''
+  plaque.hidden=false
+  syncScenerySheet(source)
+  if (!reducedMotion.matches) {
+    plaque.classList.remove('is-swap')
+    void plaque.offsetWidth
+    plaque.classList.add('is-swap')
+  }
+}
 function changeLandscape(period=landscapePeriod()) {
   session.landscapePeriod=period
   const source=nextLandscape(period)
@@ -1147,14 +1630,27 @@ function changeLandscape(period=landscapePeriod()) {
   session.photo=photo
   photo.onload=()=>{
     if (session?.photo!==photo) return
-    const previous=app.querySelector('.landscape:last-of-type')
-    if (previous) {
-      app.querySelectorAll('.landscape').forEach(item=>{if (item!==previous) item.remove()})
-      previous.after(photo)
-      if (reducedMotion.matches) previous.remove()
-      else photo.onanimationend=()=>previous.remove()
-    } else app.prepend(photo)
-    if (bridge) send('scenery',{photos:displayLandscapes(period,source)})
+    const commit=()=>{
+      if (session?.photo!==photo) return
+      const previous=app.querySelector('.landscape:last-of-type')
+      if (previous) {
+        app.querySelectorAll('.landscape').forEach(item=>{if (item!==previous) item.remove()})
+        previous.after(photo)
+        if (reducedMotion.matches) previous.remove()
+        else photo.onanimationend=()=>previous.remove()
+      } else app.prepend(photo)
+      applySceneryPlaque(source)
+      if (bridge) {
+        const photos=displayLandscapes(period,source)
+        const captions=photos.map(path=>{
+          const m=sceneryMeta(path)
+          return {title:m.title,region:m.region || periodLabels[m.period] || '',intro:m.intro,topTone:m.topTone,trScrim:m.trScrim,blScrim:m.blScrim}
+        })
+        send('scenery',{photos,captions})
+      }
+    }
+    if (typeof photo.decode==='function') photo.decode().then(commit,commit)
+    else commit()
   }
   photo.src=source
   save()
@@ -1180,8 +1676,11 @@ function prepareScene(scene) {
     document.body.classList.remove(kind)
     document.body.classList.add('rest')
     app.dataset.kind='rest'
+    syncModeWidth()
     session.alternate=null
     byId('breakLeft').hidden=true
+    const head=app.querySelector('header')
+    if (head && !byId('restDoneBadge')) head.insertAdjacentHTML('beforeend',`<span id="restDoneBadge">· ${lesson.name}已完成</span>`)
     byId('paused').querySelector('button').innerHTML=`${icon('play')}继续休息`
     target.style.removeProperty('--accent')
     target.className='message resting'
@@ -1189,7 +1688,11 @@ function prepareScene(scene) {
       <h1>自由休息</h1><div id="restClock" role="timer" aria-label="剩余休息时间"></div>
       <p>慢下来，享受这段间奏</p>`
     app.insertAdjacentHTML('afterbegin',valley)
-    app.querySelector('footer').innerHTML=`<div class="actions"><button data-act="skip">${icon('skip')}提前结束休息</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p><kbd>空格</kbd> <span id="keyPause">暂停</span>　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>Esc</kbd> 退出</p>`
+    if (!byId('sceneryPlaque')) {
+      app.insertAdjacentHTML('beforeend',`<aside class="rest-plaque" id="sceneryPlaque" data-act="sceneryDetail" data-verified="false" hidden aria-label="壁纸地点信息，点击查看详情"><h2 class="rest-place" id="sceneryTitle"></h2><div class="rest-region"><svg class="rest-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sceneryRegionText"></span><span class="rest-coords" id="sceneryCoords" hidden></span></div><div class="rest-facts" id="sceneryFacts" hidden></div><p class="rest-intro" id="sceneryIntro"></p><div class="rest-meta-row"><button type="button" class="rest-explore" data-act="sceneryDetail">查看地点详情与跳转 ↗</button><div class="rest-credit" id="sceneryCredit"></div></div></aside><section class="scenery-sheet" id="scenerySheet" role="dialog" aria-label="地点详情" hidden><div class="sheet-head"><div><h2 class="sheet-title" id="sheetTitle"></h2><div class="sheet-region"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sheetRegionText"></span></div></div><button type="button" class="sheet-close" data-act="closeScenerySheet" aria-label="关闭地点详情">✕</button></div><div class="sheet-facts" id="sheetFacts"></div><p class="sheet-detail" id="sheetDetail"></p><div class="sheet-credit" id="sheetCredit"></div><div class="sheet-actions"><button type="button" class="sheet-btn primary" id="sheetWikiBtn" data-act="openSceneryWiki">维基百科 · 深入了解 ↗</button><button type="button" class="sheet-btn" id="sheetMapBtn" data-act="openSceneryMap">Apple 地图 ↗</button><button type="button" class="sheet-btn" id="sheetSourceBtn" data-act="openScenerySource">查看原图 ↗</button></div></section>`)
+    }
+    const secondSnooze=breakSnoozeSecond()
+    app.querySelector('footer').innerHTML=`<div class="escHint" id="escHint" role="status" hidden>再按一次 Esc 退出</div><div class="actions"><button data-act="skip">${icon('skip')}<span id="skipLabel">提前结束休息</span></button><button data-act="later1" ${held!==null?'hidden':''}>+1 分</button><button data-act="later" ${held!==null?'hidden':''}>+${secondSnooze} 分</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p><kbd>空格</kbd> <span id="keyPause">暂停</span>　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>→</kbd> 换图　<kbd>Esc</kbd> ${prefs.exitGuard?'双击退出':'退出'}</p>`
     app.querySelector('footer .actions').insertAdjacentHTML('beforeend',button('scenery','scenery','换一张风景'))
   } else if (kind==='eye') {
     target.className='message horizon'
@@ -1217,15 +1720,35 @@ function waitForReturn(ring=true) {
   document.body.classList.add('waiting')
   document.title='间奏 · 休息结束'
   byId('paused').hidden=true
-  byId('scene').innerHTML='<div role="status"><h1>休息结束</h1><p>移动鼠标或按任意键返回</p></div>'
+  byId('scene').innerHTML='<div role="status"><h1>休息结束</h1><p>点击空白处或按任意键返回</p></div>'
   session.returnInput=new AbortController()
-  for (const type of ['pointermove','pointerdown','wheel','keydown','click']) {
+  for (const type of ['pointerdown','wheel','keydown','click']) {
     document.addEventListener(type,returnFromRest,{capture:true,passive:false,signal:session.returnInput.signal})
   }
   send('awaitInput')
+  const sheet=byId('scenerySheet')
+  if (bridge && sheet && !sheet.hidden) send('waitingInspect',{open:true})
 }
 function returnFromRest(event) {
   if (session?.scene!=='waiting' || event?.isTrusted===false) return
+  const sheet=byId('scenerySheet')
+  const sheetOpen=!!(sheet && !sheet.hidden)
+  if (event) {
+    const target=event.target instanceof Element?event.target:null
+    if (target?.closest('#scenerySheet,#sceneryPlaque')) return
+    if (event.type==='click' && performance.now()-(session.sheetClosedAt || 0)<300) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      return
+    }
+    if (sheetOpen) {
+      if (event.type==='keydown' && event.code!=='Escape') return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      closeScenerySheet()
+      return
+    }
+  }
   event?.preventDefault()
   event?.stopImmediatePropagation()
   if (pauseReason==='sleep' || (event && performance.now()<session.inputAfter)) return
@@ -1325,36 +1848,117 @@ function pause() {
   if (session.scene==='waiting') return
   pauseView()
 }
-function finish(result) {
+let pendingUnlockHome=false
+let unlockFallbackTimer=0
+let enterClassTimer=0
+function finalizeUnlock() {
+  clearTimeout(unlockFallbackTimer)
+  unlockFallbackTimer=0
+  if (!pendingUnlockHome) return
+  pendingUnlockHome=false
+  if (session) return
+  document.body.className=''
+  delete app.dataset.kind
+  delete app.dataset.topTone
+  app.style.removeProperty('--r-tr-scrim')
+  app.style.removeProperty('--r-bl-scrim')
+  home()
+}
+function finish(result,delayMinutes=prefs.snooze) {
   const wasLocked=!!session
+  const wasCompact=session?.compact===true
   const previous=session?.previous
   const completed=session?.completed
+  const adHoc=session?.adHoc===true
+  clearTimeout(session?.escTimer)
+  clearTimeout(enterClassTimer)
+  enterClassTimer=0
   session?.returnInput?.abort()
   cancelAnimationFrame(frame)
   silence()
   session=null
   modal.close()
-  document.body.className=''
-  delete app.dataset.kind
-  const resume=result==='skip' && !completed && previous>prefs.notice*1000
-  if (result==='later') scheduleFocus(prefs.snooze*60000,focusedTime(previous))
+  const resume=result==='skip' && !completed && (adHoc?previous>0:previous>prefs.notice*1000)
+  const delay=Number.isInteger(delayMinutes) && delayMinutes>=1 && delayMinutes<=60 ? delayMinutes : prefs.snooze
+  if (result==='later') scheduleFocus(delay*60000,focusedTime(previous))
   else if (resume) deadline=timerNow()+previous
   else if (held===null) scheduleFocus()
+  if (wasLocked && window.nativeExitTransition) {
+    pendingUnlockHome=true
+    document.body.classList.remove('entering')
+    document.body.classList.add('exiting')
+    send('unlock',{animated:true,compact:wasCompact,reason:result})
+    notify()
+    clearTimeout(unlockFallbackTimer)
+    unlockFallbackTimer=setTimeout(finalizeUnlock,650)
+    return
+  }
+  pendingUnlockHome=false
+  clearTimeout(unlockFallbackTimer)
+  unlockFallbackTimer=0
+  document.body.className=''
+  delete app.dataset.kind
+  delete app.dataset.topTone
+  app.style.removeProperty('--r-tr-scrim')
+  app.style.removeProperty('--r-bl-scrim')
   home()
-  if (wasLocked) send('unlock')
+  if (wasLocked) send('unlock',{animated:true,compact:wasCompact,reason:result})
   notify()
 }
-function declineNotice(expectedDeadline) {
+function startImmediateBreak() {
+  flowDeferred=false
+  if (session || pausedAt || presenting) return
+  if (warning && restartAfterNotice) {scheduleFocus();home();notify();return}
+  start(next())
+}
+function deferFocus(minutes) {
+  if (session || pausedAt || presenting || outside || held!==null) return
+  const delay=Number.isInteger(minutes) && minutes>=1 && minutes<=60 ? minutes : prefs.snooze
+  const left=deadline-timerNow()
+  if (left>0 && left<=prefs.notice*1000) return declineNotice(deadline,delay)
+  const add=delay*60000
+  deadline=Math.max(timerNow(),deadline)+add
+  focusSpan=(focusSpan ?? interval())+add
+  flowDeferred=false
+  home();notify()
+}
+function startAdHocBreak(minutes) {
+  if (session || pausedAt || presenting) return
+  const mins=Number.isInteger(minutes) && minutes>=1 && minutes<=60 ? minutes : 5
+  flowDeferred=false
+  start(next(),false,mins*60,true)
+}
+function declineNotice(expectedDeadline,delayMinutes=prefs.snooze) {
   if (session || pausedAt || presenting || outside || held!==null || expectedDeadline!==deadline) return
   const left=deadline-timerNow()
   if (left<=0 || left>prefs.notice*1000) return
-  scheduleFocus(prefs.snooze*60000,focusedTime(left),restartAfterNotice)
+  const delay=Number.isInteger(delayMinutes) && delayMinutes>=1 && delayMinutes<=60 ? delayMinutes : prefs.snooze
+  scheduleFocus(delay*60000,focusedTime(left),restartAfterNotice)
   home();notify()
+}
+function skipNotice(expectedDeadline) {
+  if (session || pausedAt || presenting || outside || held!==null || restartAfterNotice || expectedDeadline!==deadline) return
+  const left=deadline-timerNow()
+  if (left<=0 || left>prefs.notice*1000) return
+  scheduleFocus()
+  home();notify()
+}
+function startNoticeBreak(expectedDeadline) {
+  if (session || pausedAt || presenting || outside || held!==null || expectedDeadline!==deadline) return
+  const left=deadline-timerNow()
+  if (left<=0 || left>prefs.notice*1000) return
+  if (restartAfterNotice) {scheduleFocus();home();notify()}
+  else start(next())
 }
 function act(action,control) {
   if (session && pauseReason==='sleep') return
   if (session?.scene==='waiting') {
     if (action==='skip') returnFromRest()
+    else if (action==='sceneryDetail') openScenerySheet()
+    else if (action==='closeScenerySheet') closeScenerySheet()
+    else if (action==='openSceneryWiki') openSceneryExternal('wikiUrl')
+    else if (action==='openSceneryMap') openSceneryExternal('mapUrl')
+    else if (action==='openScenerySource') openSceneryExternal('sourceUrl')
     return
   }
   if (action==='sound') {
@@ -1371,10 +1975,18 @@ function act(action,control) {
     return
   }
   if (action==='later' && !session) return declineNotice(deadline)
-  if (action==='later' || action==='skip') return finish(action)
+  if (action==='later1' && session) return finish('later',1)
+  if (action==='later' && session) return finish('later',breakSnoozeSecond())
+  if (action==='skip') return finish('skip')
   if (session) {
     if (action==='scenery' && session.scene==='rest') changeLandscape()
+    if (action==='sceneryDetail' && (session.scene==='rest' || session.scene==='waiting')) openScenerySheet()
+    if (action==='closeScenerySheet') closeScenerySheet()
+    if (action==='openSceneryWiki') openSceneryExternal('wikiUrl')
+    if (action==='openSceneryMap') openSceneryExternal('mapUrl')
+    if (action==='openScenerySource') openSceneryExternal('sourceUrl')
     if (action==='windowMode' && bridge) {
+      closeScenerySheet()
       session.compact=!session.compact
       showWindowMode()
       send('windowMode',{compact:session.compact})
@@ -1384,7 +1996,12 @@ function act(action,control) {
     if (action==='swap' && session.alternate) start(session.alternate,true)
     return
   }
-  if (action==='start') start(next())
+  if (action==='start') {
+    if (warning && restartAfterNotice) return startNoticeBreak(deadline)
+    return start(next())
+  }
+  else if (action==='skipNotice') return skipNotice(deadline)
+  else if (action==='ignoreActivity') return ignoreActivity()
   else if (action==='meeting') doNotDisturb()
   else if (/^quiet(15|30|60|120|0)$/.test(action)) {
     const minutes=Number(action.slice(5))
@@ -1396,14 +2013,25 @@ function act(action,control) {
   else if (Object.hasOwn(lessons,action)) start(action)
   else if (action==='reminders') reminders()
   else if (action==='addReminder') addReminderRow()
+  else if (action==='quickReminder') {
+    addReminderRow({text:control.dataset.qtext,minutes:Number(control.dataset.qmin) || 40,enabled:true,due:timerNow()+(Number(control.dataset.qmin) || 40)*60000})
+    const last=byId('reminderRows')?.lastElementChild
+    if (last) playGlyphContainer(last.querySelector('.reminderGlyph'),resolveReminderIcon(control.dataset.qtext),'hover')
+  }
   else if (action==='removeReminder') {
     control.closest('.reminderRow').remove()
     modal.querySelector('.addReminder').hidden=false
+    syncReminderPresets()
     byId('about').textContent=''
   }
   else if (action==='previewReminder') {
-    const item=readReminder(control.closest('.reminderRow'))
-    if (item) showReminder(item.text,item.minutes,true)
+    const row=control.closest('.reminderRow')
+    const item=readReminder(row)
+    if (item) {
+      const iconKind=resolveReminderIcon(item.text)
+      playGlyphContainer(row.querySelector('.reminderGlyph'),iconKind,'toast')
+      showReminder(item.text,item.minutes,true,iconKind)
+    }
   }
   else if (action==='saveReminders') saveReminders()
   else if (action==='settings') settings()
@@ -1412,7 +2040,7 @@ function act(action,control) {
   else if (action==='installUpdate' && updateState?.phase==='ready' && updateState.automatic) send('closePanel')
   else if (action==='checkUpdates' && !updateState?.checking && !(updateState?.blockedUntil>Date.now())) send('checkUpdates')
   else if (action==='openRelease' && updateState) send('openRelease')
-  else if (action==='listen' && byId('sound').checked) ringTrainingBell()
+  else if (action==='listen' && byId('sound').checked) playSoundPack(byId('soundPack')?.value || prefs.soundPack,100)
   else if (action.startsWith('tab')) selectTab(action)
   else if (action.startsWith('preset') || action.startsWith('restPreset')) {
     byId(control.parentElement.dataset.field).value=control.textContent
@@ -1437,7 +2065,7 @@ function act(action,control) {
   }
 }
 function tick(nativeWake=false) {
-  if (session || presenting) return
+  if (session || presenting || pendingUnlockHome) return
   if (modal.open) updateFocusHint()
   if (outside===working()) {
     outside=!outside
@@ -1453,6 +2081,7 @@ function tick(nativeWake=false) {
   const left=remaining()
   if (left===0) {
     if (modal.open || (!bridge && document.hidden)) {pending=true;return}
+    if (!restartAfterNotice && prefs.flowProtect && flowDeferred) return
     if (!bridge || nativeWake) {
       if (restartAfterNotice) {scheduleFocus();home();notify()}
       else start(next())
@@ -1482,17 +2111,23 @@ function animate() {
 }
 document.addEventListener('click',event=>{
   const control=event.target.closest('[data-act]')
-  if (!control) return
+  if (!control) {
+    const sheet=byId('scenerySheet')
+    if (sheet && !sheet.hidden && !event.target.closest('#scenerySheet')) closeScenerySheet()
+    return
+  }
   audioReady()
   act(control.dataset.act,control)
 })
 document.addEventListener('keydown',event=>{
   if (event.repeat || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return
-  if (!session) {
-    if (!modal.open && event.key==='Escape') send('closePanel')
-    return
+  if (event.code==='Escape') {
+    if (!session && modal.open) return
+    event.preventDefault()
+    return handleEscape()
   }
-  const action={Escape:'skip',Space:'pause',KeyM:'sound',KeyN:'swap',KeyP:bridge?'windowMode':null}[event.code]
+  if (!session) return
+  const action={Space:'pause',KeyM:'sound',KeyN:'swap',KeyP:bridge?'windowMode':null,ArrowRight:session.scene==='rest'?'scenery':null}[event.code]
   if (action) {event.preventDefault();act(action)}
 })
 if (!storageIssue) save()

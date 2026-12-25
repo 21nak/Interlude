@@ -1,55 +1,54 @@
-Interlude rest backgrounds — Unsplash License, not covered by the code's MIT license.
-https://unsplash.com/license
+Interlude rest backgrounds — Open-licensed photography (Unsplash License / Wikimedia Commons CC0 / CC-BY / CC-BY-SA).
+Not covered by the code's MIT license; each photograph retains its respective license below.
 
-Sources: Unsplash and Unsplash photographs via Lorem Picsum (https://picsum.photos/).
-File | Original dimensions | Photographer where available | Source
-morning-01.webp | 7372x4392 | OLDSKOOL | https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05
-morning-02.webp | 5000x3333 | Luca Zanon | https://unsplash.com/photos/X0OoHrPvgXE
-morning-03.webp | 4616x2699 | Sebastian Unrau | https://unsplash.com/photos/CoD2Q92UaEg
-morning-04.webp | 5000x3333 | Francesco Gallarotti | https://unsplash.com/photos/-HkuuUSY1pE
-morning-05.webp | 5000x3333 | Dustin Scarpitti | https://unsplash.com/photos/RdF3apSExR0
-morning-06.webp | 4159x2773 | — | https://images.unsplash.com/photo-1470252649378-9c29740c9fa8
-morning-07.webp | 4896x3264 | Tyssul Patel | https://unsplash.com/photos/o-zOatT4kQw
-morning-08.webp | 5000x3333 | Patrick Fore | https://unsplash.com/photos/vpAKO21abME
-morning-09.webp | 4704x3136 | Samuel Zeller | https://unsplash.com/photos/9RqA6tnT0gA
-morning-10.webp | 5000x3333 | Dustin Scarpitti | https://unsplash.com/photos/gR_zHJqbtzo
-morning-11.webp | 4928x3264 | Kelly Sikkema | https://unsplash.com/photos/X7dy114KWs4
-morning-12.webp | 5000x3509 | Ales Krivec | https://unsplash.com/photos/OmelL9tVVno
-morning-13.webp | 4272x2848 | Oisin Conolly | https://unsplash.com/photos/tqNyUz2r6KQ
-afternoon-01.webp | 5979x3986 | — | https://images.unsplash.com/photo-1501785888041-af3ef285b470
-afternoon-02.webp | 5000x3338 | Stefan Kunze | https://unsplash.com/photos/1-C334jLxG0
-afternoon-03.webp | 4761x3174 | Alexandr Schwarz | https://unsplash.com/photos/2eNAQUigzI0
-afternoon-04.webp | 4288x2848 | Aleksandra Boguslawska | https://unsplash.com/photos/c54ZhWDLEDo
-afternoon-05.webp | 5000x3333 | Alexey Topolyanskiy | https://unsplash.com/photos/-oWyJoSqBRM
-afternoon-06.webp | 5000x3333 | Ståle Grut | https://unsplash.com/photos/NUgw97CVdAk
-afternoon-07.webp | 3840x2880 | Andras Toth | https://unsplash.com/photos/E9CrQou9K0Y
-afternoon-08.webp | 4522x3015 | Mikkel Schmidt | https://unsplash.com/photos/SR68yPh06As
-afternoon-09.webp | 4896x3264 | Samuel Zeller | https://unsplash.com/photos/YN_JWPDYVoM
-afternoon-10.webp | 4608x3456 | Jeff Sheldon | https://unsplash.com/photos/SdSc4sWVMRU
-afternoon-11.webp | 3888x2592 | Ma. Alejandra | https://unsplash.com/photos/TDahcrcPhhA
-afternoon-12.webp | 3882x2912 | Jeff Sheldon | https://unsplash.com/photos/oOFrXiz8-0A
-afternoon-13.webp | 5000x2480 | Larry Chen | https://unsplash.com/photos/Nte-4RiRfwU
-evening-01.webp | 4272x2848 | Leah Tardivel | https://unsplash.com/photos/v8-AqxWvb6A
-evening-02.webp | 5000x3333 | Sebastien Gabriel | https://unsplash.com/photos/6p6WDodvR2Y
-evening-03.webp | 6000x3375 | — | https://images.unsplash.com/photo-1495616811223-4d98c6e9c869
-evening-04.webp | 5000x3333 | Lauren Coleman | https://unsplash.com/photos/shy0cEi7h1o
-evening-05.webp | 5000x3333 | Gabriel Santiago | https://unsplash.com/photos/qFabgklobRY
-evening-06.webp | 5000x3333 | Jenna Beekhuis | https://unsplash.com/photos/Bm0Ja6LZWl4
-evening-07.webp | 5000x3333 | Tim Mossholder | https://unsplash.com/photos/P3ek4SMx_kc
-evening-08.webp | 5000x3333 | Sebastien Gabriel | https://unsplash.com/photos/2W5LoumSdfw
-evening-09.webp | 4288x2848 | Stefanus Martanto Setyo Husodo | https://unsplash.com/photos/GKR1tBkmW3M
-evening-10.webp | 5000x3333 | Kenneth Thewissen | https://unsplash.com/photos/D76DklsG-5U
-evening-11.webp | 4438x2954 | Ry Van | https://unsplash.com/photos/2UbJtgQp8VQ
-evening-12.webp | 3888x2592 | Artur Pokusin | https://unsplash.com/photos/paNkUbhQj3Q
-night-01.webp | 4096x2733 | — | https://images.unsplash.com/photo-1519681393784-d120267933ba
-night-02.webp | 4016x4016 | Marcelo Quinan | https://unsplash.com/photos/R3pUGn5YiTg
-night-03.webp | 5000x2577 | ahmadreza sajadi | https://unsplash.com/photos/55xd_uiUYEE
-night-04.webp | 6700x4467 | Andrea Arrobbio | https://images.unsplash.com/photo-1511300636408-a63a89df3482
-night-05.webp | 5000x2589 | Greg Rakozy | https://unsplash.com/photos/0LU4vO5iFpM
-night-06.webp | 5000x3333 | Nelly Volkovich | https://unsplash.com/photos/ZSMgNjYrHRM
-night-07.webp | 5751x3871 | — | https://images.unsplash.com/photo-1488866022504-f2584929ca5f
-night-08.webp | 5000x3333 | Blake Richard Verdoorn | https://unsplash.com/photos/SbcqUQ4iEcI
-night-09.webp | 5000x3333 | Kyle Richner | https://unsplash.com/photos/vq7YhYI0NoI
-night-10.webp | 5000x3259 | Pierre Bouillot | https://unsplash.com/photos/FRYtAMzphLs
-night-11.webp | 5000x3333 | Michael Hull | https://unsplash.com/photos/UdvXJ95Yqt8
-night-12.webp | 5184x3296 | Vincentiu Solomon | https://images.unsplash.com/photo-1419242902214-272b3f66ee7a
+File | Location | Photographer | License | Source
+afternoon-01.webp | 布莱埃斯湖 (意大利南蒂罗尔) | Pietro De Grandi | Unsplash License | https://images.unsplash.com/photo-1501785888041-af3ef285b470
+afternoon-02.webp | 马略卡岛 (西班牙巴利阿里群岛) | Stefan Kunze | Unsplash License | https://unsplash.com/photos/1-C334jLxG0
+afternoon-03.webp | 百内国家公园 (智利巴塔哥尼亚) | Pedro Szekely | CC BY-SA 2.0 | https://commons.wikimedia.org/wiki/File:Cuernos_del_Paine_in_Torres_del_Paine_National_Park.jpg
+afternoon-04.webp | 杜米托尔国家公园 (黑山共和国) | Aleksandra Boguslawska | Unsplash License | https://unsplash.com/photos/c54ZhWDLEDo
+afternoon-05.webp | 布道岩 (挪威吕瑟峡湾) | Oleksii Topolianskyi | Unsplash License | https://unsplash.com/photos/-oWyJoSqBRM
+afternoon-06.webp | 岚山竹林 (日本京都嵯峨野) | Ståle Grut | Unsplash License | https://unsplash.com/photos/NUgw97CVdAk
+afternoon-07.webp | 采尔马特雪峰 (瑞士瓦莱州) | Andras Toth | Unsplash License | https://unsplash.com/photos/E9CrQou9K0Y
+afternoon-08.webp | 基西拉岛 (希腊爱奥尼亚海) | Mikkel Jönck Schmidt | Unsplash License | https://unsplash.com/photos/SR68yPh06As
+afternoon-09.webp | 喀纳斯湖 (中国新疆阿勒泰) | Wang Xiaozhe and Meng Jie Taken in Jul. 2005 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:Lake_Kanas.jpg
+afternoon-10.webp | 塞里雅兰瀑布 (冰岛南部高地) | Jeff Sheldon | Unsplash License | https://unsplash.com/photos/SdSc4sWVMRU
+afternoon-11.webp | 库克山 · 胡克山谷 (新西兰南岛) | Pseudopanax | Public domain | https://commons.wikimedia.org/wiki/File:Hooker_Valley_in_front_of_Mount_Cook_Range.jpg
+afternoon-12.webp | 九寨沟 · 五花海 (中国四川阿坝) | Chensiyuan | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:1_jiuzhaigou_valley_wu_hua_hai_2011b.jpg
+afternoon-13.webp | 大棱镜温泉 (美国怀俄明 · 黄石) | Carsten Steger | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:Aerial_image_of_Grand_Prismatic_Spring_(view_from_the_south).jpg
+evening-01.webp | 伦迪岛 (英国德文郡) | Leah Tardivel | Unsplash License | https://unsplash.com/photos/v8-AqxWvb6A
+evening-02.webp | 教会山 (冰岛斯奈山半岛) | Anjali Kiggal | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:Kirkjufell_in_Iceland.jpg
+evening-03.webp | 纪念碑谷 (美国犹他 / 亚利桑那州) | Domenico Convertini | CC BY-SA 2.0 | https://commons.wikimedia.org/wiki/File:Monument_Valley,_Utah,_USA_(23611451292).jpg
+evening-04.webp | 圣托里尼 · 伊亚 (希腊爱琴海) | TomasEE | CC BY 3.0 | https://commons.wikimedia.org/wiki/File:Oia_sunset_-_panoramio_(2).jpg
+evening-05.webp | 科罗拉多大峡谷 (美国亚利桑那州) | Lennart Sikkema | CC BY 3.0 | https://commons.wikimedia.org/wiki/File:Canyon_River_Tree_(165872763).jpeg
+evening-06.webp | 班登海岸 (美国俄勒冈州) | Jenna Beekhuis | Unsplash License | https://unsplash.com/photos/Bm0Ja6LZWl4
+evening-07.webp | 圣莫尼卡码头 (美国加利福尼亚州) | Tim Mossholder | Unsplash License | https://unsplash.com/photos/P3ek4SMx_kc
+evening-08.webp | 精致拱门 · 拱门国家公园 (美国犹他州) | Palacemusic | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:Delicate_arch_sunset.jpg
+evening-09.webp | 十二使徒岩 (澳大利亚维多利亚州) | Michael J Fromholtz | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:The_Twelve_Apostles_2011.jpg
+evening-10.webp | 马丘比丘 (秘鲁库斯科 · 安第斯) | Draceane | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:Machu_Picchu,_2023_(012).jpg
+evening-11.webp | 五渔村 (意大利利古里亚) | Bruno Rijsman | CC BY-SA 2.0 | https://commons.wikimedia.org/wiki/File:Cinque_Terre_(Italy,_October_2020)_-_24_(50543603956).jpg
+evening-12.webp | 圣米歇尔山 (法国诺曼底) | Amaustan | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:Mont-Saint-Michel_vu_du_ciel.jpg
+morning-01.webp | 富士山 (日本山梨 / 静冈县) | Suicasmo | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:View_of_Mount_Fuji_from_%C5%8Cwakudani_20211202.jpg
+morning-02.webp | 桂林漓江 (中国广西桂林) | xiquinhosilva | CC BY 2.0 | https://commons.wikimedia.org/wiki/File:87318-Li-River.jpg
+morning-03.webp | 巴特皮尔蒙特森林 (德国下萨克森州) | Sebastian Unrau | Unsplash License | https://unsplash.com/photos/CoD2Q92UaEg
+morning-04.webp | 优胜美地山谷 (美国加利福尼亚州) | Diliff | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:Tunnel_View,_Yosemite_Valley,_Yosemite_NP_-_Diliff.jpg
+morning-05.webp | 梦莲湖 (加拿大阿尔伯塔 · 班夫) | Gorgo | Public domain | https://commons.wikimedia.org/wiki/File:Moraine_Lake_17092005.jpg
+morning-06.webp | 卡帕多西亚 (土耳其安纳托利亚) | Arian Zwegers | CC BY 2.0 | https://commons.wikimedia.org/wiki/File:Cappadocia_balloon_trip,_Ortahisar_Castle_(11893715185).jpg
+morning-07.webp | 贝恩多兰山谷 (英国苏格兰高地) | Michal Klajban | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:A_small_loch_in_the_saddle_between_Beinn_an_Dothaidh_and_Beinn_Dorain,_Scotland_01.jpg
+morning-08.webp | 劳特布龙嫩山谷 (瑞士伯尔尼高地) | Chensiyuan | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:1_lauterbrunnen_valley_wengen_2022.jpg
+morning-09.webp | 马特宏峰 · 采尔马特 (瑞士瓦莱州) | Samuel Zeller | Unsplash License | https://unsplash.com/photos/9RqA6tnT0gA
+morning-10.webp | 张家界 · 武陵源 (中国湖南张家界) | chensiyuan | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:1_tianzishan_wulingyuan_zhangjiajie_2012.jpg
+morning-11.webp | 哈尔施塔特 (奥地利萨尔茨卡默古特) | C.Stadler/Bwag | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:Hallstatt_-_Zentrum_.JPG
+morning-12.webp | 法尔扎雷戈山口 (意大利多洛米蒂) | Ales Krivec | Unsplash License | https://unsplash.com/photos/OmelL9tVVno
+morning-13.webp | 黄山 (中国安徽黄山) | Chi King | CC BY 2.0 | https://commons.wikimedia.org/wiki/File:Huangshan_pic_4.jpg
+night-01.webp | 莫埃纳 · 多洛米蒂 (意大利特伦蒂诺) | Benjamin Voros | Unsplash License | https://images.unsplash.com/photo-1519681393784-d120267933ba
+night-02.webp | 特罗姆瑟 (挪威北极圈) | Marcelo Quinan | Unsplash License | https://unsplash.com/photos/R3pUGn5YiTg
+night-03.webp | 莫尔旺 · 萨沃礼拜堂 (法国勃艮第) | Benh LIEU SONG | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:Savault_Chapel_Under_Milky_Way_BLS.jpg
+night-04.webp | 米湖 (冰岛东北部) | Giles Laurent | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:039_Northern_lights_over_M%C3%BDvatn_(Iceland)_Photo_by_Giles_Laurent.jpg
+night-05.webp | 托尼格罗夫湖 (美国犹他州) | Greg Rakozy | Unsplash License | https://unsplash.com/photos/0LU4vO5iFpM
+night-06.webp | 罗弗敦群岛 · 弗拉克stad (挪威诺尔兰郡) | Johannes Groll followhansi | CC0 | https://commons.wikimedia.org/wiki/File:Lofoten,_Norway_(Unsplash).jpg
+night-07.webp | 厄希嫩湖 (瑞士伯尔尼高地) | Giles Laurent | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:018_Human_looking_at_the_stars_during_Perseids_with_the_Milky_Way_in_the_background_Photo_by_Giles_Laurent.jpg
+night-08.webp | 蓝石峰 (巴西圣埃斯皮里图州) | EduardoMSNeves | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:Pedra_Azul_Milky_Way.jpg
+night-09.webp | 阿比斯库国家公园 (瑞典拉普兰) | Pavel.shyshkouski | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:Aurora_in_Abisko_near_Tornetr%C3%A4sk.jpg
+night-10.webp | 杰古沙龙冰河湖 (冰岛瓦特纳冰川) | Pierre Bouillot | Unsplash License | https://unsplash.com/photos/FRYtAMzphLs
+night-11.webp | 西庸城堡 · 日内瓦湖 (瑞士沃州) | Giles Laurent | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:001_Chateau_de_Chillon_and_Dents_du_Midi_Photo_by_Giles_Laurent.jpg
+night-12.webp | 阿斯塔峰 (意大利特伦蒂诺) | Vincentiu Solomon | Unsplash License | https://images.unsplash.com/photo-1419242902214-272b3f66ee7a
