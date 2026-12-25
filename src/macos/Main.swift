@@ -1314,7 +1314,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         layoutCurtains(on: NSScreen.screens)
     }
 
-    private func uncover(animated: Bool = true) {
+    private func uncover(animated: Bool = true, openingExternal: Bool = false) {
         guard locked else { return }
         locked = false
         waitingSince = nil
@@ -1334,8 +1334,8 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
         for window in departing {
             window.ignoresMouseEvents = true
         }
-        let shouldRestoreMain = restoreWindow && (!wasCompact || NSApp.isActive)
-        if !verifying && pauseReason == .none && !shouldRestoreMain {
+        let shouldRestoreMain = !openingExternal && restoreWindow && (!wasCompact || NSApp.isActive)
+        if !openingExternal && !verifying && pauseReason == .none && !shouldRestoreMain {
             if NSApp.isActive && priorApp?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 priorApp?.activate(options: [])
             }
@@ -1456,13 +1456,26 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
                 update()
             }
         case "openExternal":
-            guard message.webView?.url?.standardizedFileURL == entry.standardizedFileURL,
-                  let raw = data["url"] as? String,
-                  let url = Self.allowedExternalURL(raw) else { return }
+            guard message.webView?.url?.standardizedFileURL == entry.standardizedFileURL else { return }
+            var urls: [URL] = []
+            var seen = Set<String>()
+            if let list = data["urls"] as? [String] {
+                for raw in list {
+                    if let url = Self.allowedExternalURL(raw), seen.insert(url.absoluteString).inserted {
+                        urls.append(url)
+                        if urls.count >= 8 { break }
+                    }
+                }
+            } else if let raw = data["url"] as? String, let url = Self.allowedExternalURL(raw) {
+                urls = [url]
+            }
+            guard !urls.isEmpty else { return }
             if !verifying {
-                NSWorkspace.shared.open(url)
                 if locked && (data["exitRest"] as? Bool ?? true) {
-                    uncover(animated: true)
+                    uncover(animated: true, openingExternal: true)
+                }
+                for url in urls {
+                    NSWorkspace.shared.open(url)
                 }
             }
         case "checkUpdates", "setAutomaticChecks", "openRelease":
@@ -1503,7 +1516,7 @@ final class Interlude: NSObject, NSApplicationDelegate, WKScriptMessageHandler, 
             }
         case "unlock":
             if locked {
-                uncover(animated: data["animated"] as? Bool ?? true)
+                uncover(animated: data["animated"] as? Bool ?? true, openingExternal: data["openingExternal"] as? Bool ?? false)
             } else if exitingCurtains.isEmpty {
                 player.evaluateJavaScript("if(typeof finalizeUnlock==='function')finalizeUnlock()")
             }

@@ -1447,7 +1447,7 @@ function start(kind,switching=false,limitOverride=null,adHoc=false) {
   if (prefs.sound) audioReady()
   const compact=!!bridge && (session?.compact??prefs.compact)
   const secondSnooze=breakSnoozeSecond()
-  session={kind,compact,adHoc:isAdHoc,start:performance.now(),limit,completed:false,paused:null,phase:null,scene:null,last:-1,music:soundtrack(kind),previous,escArmUntil:0,escTimer:0}
+  session={kind,compact,adHoc:isAdHoc,start:performance.now(),limit,completed:false,paused:null,phase:null,scene:null,last:-1,music:soundtrack(kind),previous,escArmUntil:0,escTimer:0,deferredLinks:[]}
   document.body.className=`locked ${kind}`
   if (!switching && !reducedMotion.matches) {
     document.body.classList.add('entering')
@@ -1527,10 +1527,39 @@ function sceneryMeta(source) {
   const period=source?.match(/^scenery\/(morning|afternoon|evening|night)-/)?.[1] || landscapePeriod()
   return {period,locationVerified:false,title:periodLabels[period] || '自然风景',region:'',coords:null,facts:[],intro:'',detail:'',photographer:'',license:'',wikiUrl:'',mapUrl:'',sourceUrl:'',topTone:'dark',trScrim:.44,blScrim:.54}
 }
+function syncDeferredUI() {
+  const count=session?.deferredLinks?.length || 0
+  const explore=app.querySelector('.rest-explore')
+  if (explore) {
+    explore.textContent=count?`查看地点详情与跳转 ↗ · 已约 ${count}`:'查看地点详情与跳转 ↗'
+    explore.classList.toggle('has-queued',count>0)
+  }
+  const note=byId('sheetQueueNote')
+  if (note) {
+    if (session?.scene==='rest') {
+      note.hidden=false
+      note.classList.toggle('has-items',count>0)
+      note.textContent=count?`已预约 ${count} 个页面，本轮休息结束返回桌面时自动打开（再点可取消）`:'休息中点击上方按钮会先收藏，等本轮休息结束后自动打开'
+    } else if (session?.scene==='waiting' && count>0) {
+      note.hidden=false
+      note.classList.add('has-items')
+      note.textContent=`已预约 ${count} 个页面，返回桌面时将自动打开`
+    } else {
+      note.hidden=true
+      note.classList.remove('has-items')
+      note.textContent=''
+    }
+  }
+  if (session?.scene==='waiting') {
+    const prompt=byId('scene')?.querySelector('p')
+    if (prompt) prompt.textContent=count?`点击空白处或按任意键返回 · 将自动打开已预约的 ${count} 个页面`:'点击空白处或按任意键返回'
+  }
+}
 function syncScenerySheet(source) {
   const sheet=byId('scenerySheet')
   if (!sheet) return
   const meta=sceneryMeta(source)
+  const queued=session?.deferredLinks || []
   sheet.dataset.photo=source
   byId('sheetTitle').textContent=meta.title
   byId('sheetRegionText').textContent=meta.region || periodLabels[meta.period] || ''
@@ -1547,11 +1576,27 @@ function syncScenerySheet(source) {
   const mapBtn=byId('sheetMapBtn')
   const srcBtn=byId('sheetSourceBtn')
   if (wikiBtn) {
+    const isQueued=!!(meta.wikiUrl && queued.includes(meta.wikiUrl))
     wikiBtn.hidden=!meta.wikiUrl
-    wikiBtn.textContent=(meta.wikiLang==='en'?'Wikipedia 深入了解 ↗':'维基百科 · 深入了解 ↗')
+    wikiBtn.classList.toggle('is-queued',isQueued)
+    wikiBtn.setAttribute('aria-pressed',String(isQueued))
+    wikiBtn.textContent=isQueued?(meta.wikiLang==='en'?'✓ 休完后打开 Wikipedia':'✓ 休完后打开维基'):(meta.wikiLang==='en'?'Wikipedia 深入了解 ↗':'维基百科 · 深入了解 ↗')
   }
-  if (mapBtn) mapBtn.hidden=!meta.mapUrl
-  if (srcBtn) srcBtn.hidden=!meta.sourceUrl
+  if (mapBtn) {
+    const isQueued=!!(meta.mapUrl && queued.includes(meta.mapUrl))
+    mapBtn.hidden=!meta.mapUrl
+    mapBtn.classList.toggle('is-queued',isQueued)
+    mapBtn.setAttribute('aria-pressed',String(isQueued))
+    mapBtn.textContent=isQueued?'✓ 休完后打开地图':'Apple 地图 ↗'
+  }
+  if (srcBtn) {
+    const isQueued=!!(meta.sourceUrl && queued.includes(meta.sourceUrl))
+    srcBtn.hidden=!meta.sourceUrl
+    srcBtn.classList.toggle('is-queued',isQueued)
+    srcBtn.setAttribute('aria-pressed',String(isQueued))
+    srcBtn.textContent=isQueued?'✓ 休完后打开原图':'查看原图 ↗'
+  }
+  syncDeferredUI()
 }
 function openScenerySheet() {
   if (!session || (session.scene!=='rest' && session.scene!=='waiting') || session.compact) return
@@ -1580,12 +1625,23 @@ function openSceneryExternal(field) {
   const meta=sceneryMeta(photo)
   const url=meta[field]
   if (!url) return
+  if (session?.scene==='rest') {
+    const list=session.deferredLinks || (session.deferredLinks=[])
+    const index=list.indexOf(url)
+    if (index>=0) list.splice(index,1)
+    else if (list.length<8) list.push(url)
+    syncScenerySheet(photo)
+    return
+  }
+  const urls=[...(session?.deferredLinks || []).filter(item=>item!==url),url]
+  if (session) session.deferredLinks=[]
   if (bridge) {
     closeScenerySheet()
-    send('openExternal',{url,exitRest:true})
-    finish(session?.scene==='waiting'?'done':'skip')
+    send('openExternal',{url:urls[0],urls,exitRest:true})
+    finish('done')
   } else {
-    window.open(url,'_blank','noopener,noreferrer')
+    for (const item of urls) window.open(item,'_blank','noopener,noreferrer')
+    if (session?.scene==='waiting') finish('done')
   }
 }
 function applySceneryPlaque(source) {
@@ -1689,7 +1745,7 @@ function prepareScene(scene) {
       <p>慢下来，享受这段间奏</p>`
     app.insertAdjacentHTML('afterbegin',valley)
     if (!byId('sceneryPlaque')) {
-      app.insertAdjacentHTML('beforeend',`<aside class="rest-plaque" id="sceneryPlaque" data-act="sceneryDetail" data-verified="false" hidden aria-label="壁纸地点信息，点击查看详情"><h2 class="rest-place" id="sceneryTitle"></h2><div class="rest-region"><svg class="rest-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sceneryRegionText"></span><span class="rest-coords" id="sceneryCoords" hidden></span></div><div class="rest-facts" id="sceneryFacts" hidden></div><p class="rest-intro" id="sceneryIntro"></p><div class="rest-meta-row"><button type="button" class="rest-explore" data-act="sceneryDetail">查看地点详情与跳转 ↗</button><div class="rest-credit" id="sceneryCredit"></div></div></aside><section class="scenery-sheet" id="scenerySheet" role="dialog" aria-label="地点详情" hidden><div class="sheet-head"><div><h2 class="sheet-title" id="sheetTitle"></h2><div class="sheet-region"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sheetRegionText"></span></div></div><button type="button" class="sheet-close" data-act="closeScenerySheet" aria-label="关闭地点详情">✕</button></div><div class="sheet-facts" id="sheetFacts"></div><p class="sheet-detail" id="sheetDetail"></p><div class="sheet-credit" id="sheetCredit"></div><div class="sheet-actions"><button type="button" class="sheet-btn primary" id="sheetWikiBtn" data-act="openSceneryWiki">维基百科 · 深入了解 ↗</button><button type="button" class="sheet-btn" id="sheetMapBtn" data-act="openSceneryMap">Apple 地图 ↗</button><button type="button" class="sheet-btn" id="sheetSourceBtn" data-act="openScenerySource">查看原图 ↗</button></div></section>`)
+      app.insertAdjacentHTML('beforeend',`<aside class="rest-plaque" id="sceneryPlaque" data-act="sceneryDetail" data-verified="false" hidden aria-label="壁纸地点信息，点击查看详情"><h2 class="rest-place" id="sceneryTitle"></h2><div class="rest-region"><svg class="rest-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sceneryRegionText"></span><span class="rest-coords" id="sceneryCoords" hidden></span></div><div class="rest-facts" id="sceneryFacts" hidden></div><p class="rest-intro" id="sceneryIntro"></p><div class="rest-meta-row"><button type="button" class="rest-explore" data-act="sceneryDetail">查看地点详情与跳转 ↗</button><div class="rest-credit" id="sceneryCredit"></div></div></aside><section class="scenery-sheet" id="scenerySheet" role="dialog" aria-label="地点详情" hidden><div class="sheet-head"><div><h2 class="sheet-title" id="sheetTitle"></h2><div class="sheet-region"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="sheetRegionText"></span></div></div><button type="button" class="sheet-close" data-act="closeScenerySheet" aria-label="关闭地点详情">✕</button></div><div class="sheet-facts" id="sheetFacts"></div><p class="sheet-detail" id="sheetDetail"></p><div class="sheet-credit" id="sheetCredit"></div><div class="sheet-actions"><button type="button" class="sheet-btn primary" id="sheetWikiBtn" data-act="openSceneryWiki">维基百科 · 深入了解 ↗</button><button type="button" class="sheet-btn" id="sheetMapBtn" data-act="openSceneryMap">Apple 地图 ↗</button><button type="button" class="sheet-btn" id="sheetSourceBtn" data-act="openScenerySource">查看原图 ↗</button></div><div class="sheet-queue-note" id="sheetQueueNote" hidden></div></section>`)
     }
     const secondSnooze=breakSnoozeSecond()
     app.querySelector('footer').innerHTML=`<div class="escHint" id="escHint" role="status" hidden>再按一次 Esc 退出</div><div class="actions"><button data-act="skip">${icon('skip')}<span id="skipLabel">提前结束休息</span></button><button data-act="later1" ${held!==null?'hidden':''}>+1 分</button><button data-act="later" ${held!==null?'hidden':''}>+${secondSnooze} 分</button><span id="toggle">${button('pause','pause','暂停')}</span><span id="speaker">${soundButton()}</span></div><p><kbd>空格</kbd> <span id="keyPause">暂停</span>　<kbd>M</kbd> <span id="keySound">${prefs.sound?'静音':'开声'}</span>　<kbd>→</kbd> 换图　<kbd>Esc</kbd> ${prefs.exitGuard?'双击退出':'退出'}</p>`
@@ -1727,7 +1783,12 @@ function waitForReturn(ring=true) {
   }
   send('awaitInput')
   const sheet=byId('scenerySheet')
-  if (bridge && sheet && !sheet.hidden) send('waitingInspect',{open:true})
+  if (sheet && !sheet.hidden) {
+    syncScenerySheet(sheet.dataset.photo || byId('sceneryPlaque')?.dataset.photo || '')
+    if (bridge) send('waitingInspect',{open:true})
+  } else {
+    syncDeferredUI()
+  }
 }
 function returnFromRest(event) {
   if (session?.scene!=='waiting' || event?.isTrusted===false) return
@@ -1870,6 +1931,8 @@ function finish(result,delayMinutes=prefs.snooze) {
   const previous=session?.previous
   const completed=session?.completed
   const adHoc=session?.adHoc===true
+  const shouldOpenDeferred=!pausedAt && !presenting && (result==='done' || result==='skip')
+  const deferredUrls=shouldOpenDeferred && session?.deferredLinks?.length?[...session.deferredLinks]:[]
   clearTimeout(session?.escTimer)
   clearTimeout(enterClassTimer)
   enterClassTimer=0
@@ -1887,7 +1950,8 @@ function finish(result,delayMinutes=prefs.snooze) {
     pendingUnlockHome=true
     document.body.classList.remove('entering')
     document.body.classList.add('exiting')
-    send('unlock',{animated:true,compact:wasCompact,reason:result})
+    send('unlock',{animated:true,compact:wasCompact,reason:result,openingExternal:deferredUrls.length>0})
+    if (deferredUrls.length) send('openExternal',{url:deferredUrls[0],urls:deferredUrls,exitRest:false})
     notify()
     clearTimeout(unlockFallbackTimer)
     unlockFallbackTimer=setTimeout(finalizeUnlock,650)
@@ -1902,7 +1966,11 @@ function finish(result,delayMinutes=prefs.snooze) {
   app.style.removeProperty('--r-tr-scrim')
   app.style.removeProperty('--r-bl-scrim')
   home()
-  if (wasLocked) send('unlock',{animated:true,compact:wasCompact,reason:result})
+  if (wasLocked) send('unlock',{animated:true,compact:wasCompact,reason:result,openingExternal:deferredUrls.length>0})
+  if (deferredUrls.length) {
+    if (bridge) send('openExternal',{url:deferredUrls[0],urls:deferredUrls,exitRest:false})
+    else for (const url of deferredUrls) window.open(url,'_blank','noopener,noreferrer')
+  }
   notify()
 }
 function startImmediateBreak() {

@@ -1150,14 +1150,16 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
   await page.setViewportSize({width:1440,height:900})
   await page.addInitScript(()=>{
     window.extCalls=[]
+    window.unlockCalls=[]
     window.inspectCalls=[]
     window.webkit={messageHandlers:{interlude:{postMessage:m=>{
       if(m.command==='openExternal')window.extCalls.push(m)
+      if(m.command==='unlock')window.unlockCalls.push(m)
       if(m.command==='waitingInspect')window.inspectCalls.push(m.open)
     }}}}
   })
   await page.reload()
-  await inspect(()=>{window.seq=['scenery/morning-01.webp'];nextLandscape=()=>window.seq.shift()||'scenery/morning-01.webp';prefs.sound=false;start('eye')})
+  await inspect(()=>{window.seq=['scenery/morning-01.webp','scenery/afternoon-01.webp'];nextLandscape=()=>window.seq.shift()||'scenery/morning-01.webp';prefs.sound=false;start('eye')})
   await seek(30)
   await page.waitForSelector('img[src="scenery/morning-01.webp"]')
   const nativeTopRight=await inspect(()=>{
@@ -1185,15 +1187,63 @@ scenario('全部 50 张壁纸按稳定键离线提供真实地点、详情与跳
   })
   assert.equal(nativeNarrow,true)
   await page.setViewportSize({width:1440,height:900})
+
+  // During active rest, clicking Wiki/Maps queues for post-rest open without exiting rest!
   await click('sceneryDetail')
   await click('openSceneryWiki')
-  const ext=await inspect(()=>window.extCalls)
-  assert.equal(ext.length,1)
-  assert.match(ext[0].url,/^https:\/\/zh\.wikipedia\.org\/wiki\//)
-  assert.equal(ext[0].exitRest,true)
-  assert.equal(await inspect(()=>!session),true)
+  const queuedOne=await inspect(()=>({
+    scene:session?.scene,
+    extCount:window.extCalls.length,
+    queued:session?.deferredLinks?.length,
+    wikiQueued:byId('sheetWikiBtn').classList.contains('is-queued'),
+    wikiText:byId('sheetWikiBtn').textContent,
+    note:byId('sheetQueueNote').textContent,
+    exploreText:app.querySelector('.rest-explore').textContent
+  }))
+  assert.equal(queuedOne.scene,'rest')
+  assert.equal(queuedOne.extCount,0)
+  assert.equal(queuedOne.queued,1)
+  assert.equal(queuedOne.wikiQueued,true)
+  assert.match(queuedOne.wikiText,/休完后打开/)
+  assert.match(queuedOne.note,/已预约 1 个页面/)
+  assert.match(queuedOne.exploreText,/已约 1/)
 
-  // Verify waiting (post-break) screen keeps plaque & detail sheet interactive and ignores passive mouse move
+  // Clicking again cancels the queued link cleanly
+  await click('openSceneryWiki')
+  assert.deepEqual(await inspect(()=>[session?.scene,session?.deferredLinks?.length,byId('sheetWikiBtn').classList.contains('is-queued')]),['rest',0,false])
+
+  // Queue both Wiki & Apple Maps, transition to waiting -> prompt notes queued count -> click blank opens both!
+  await click('openSceneryWiki')
+  await click('openSceneryMap')
+  assert.equal(await inspect(()=>session?.deferredLinks?.length),2)
+  await click('closeScenerySheet')
+  await seek(301)
+  assert.match(await page.locator('#scene p').innerText(),/将自动打开已预约的 2 个页面/)
+  await page.mouse.click(720,200)
+  const flushed=await inspect(()=>({
+    ended:!session,
+    extCalls:window.extCalls,
+    openingExternal:window.unlockCalls.at(-1)?.openingExternal
+  }))
+  assert.equal(flushed.ended,true)
+  assert.equal(flushed.openingExternal,true)
+  assert.equal(flushed.extCalls.length,1)
+  assert.equal(flushed.extCalls[0].urls.length,2)
+  assert.match(flushed.extCalls[0].urls[0],/^https:\/\/zh\.wikipedia\.org\/wiki\//)
+  assert.match(flushed.extCalls[0].urls[1],/^https:\/\/maps\.apple\.com\//)
+  assert.equal(flushed.extCalls[0].exitRest,false)
+
+  // Verify meeting interruption during rest does NOT pop queued browser tabs over the meeting
+  await inspect(()=>{window.extCalls.length=0;window.unlockCalls.length=0;window.seq=['scenery/morning-01.webp'];nextLandscape=()=>window.seq.shift()||'scenery/morning-01.webp';prefs.sound=false;start('eye')})
+  await seek(30)
+  await page.waitForSelector('img[src="scenery/morning-01.webp"]')
+  await click('sceneryDetail')
+  await click('openSceneryWiki')
+  await inspect(()=>setActivity('meeting'))
+  assert.deepEqual(await inspect(()=>[!session,window.extCalls.length]),[true,0])
+  await inspect(()=>setActivity(''))
+
+  // Verify waiting (post-break) screen keeps plaque & detail sheet interactive, ignores mouse move, and opens immediately when clicked
   await inspect(()=>{window.extCalls.length=0;window.inspectCalls.length=0;window.seq=['scenery/night-02.webp'];nextLandscape=()=>window.seq.shift()||'scenery/night-02.webp';prefs.sound=false;start('eye')})
   await seek(301)
   await page.waitForSelector('img[src="scenery/night-02.webp"]')
